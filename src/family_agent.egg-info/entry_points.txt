@@ -1,0 +1,2 @@
+[console_scripts]
+family-agent = family_agent.__main__:main

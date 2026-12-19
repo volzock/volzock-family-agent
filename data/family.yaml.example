@@ -1,0 +1,15 @@
+members:
+  - id: papa
+    name: Папа
+    role: parent
+    telegram_user_id: null
+    pin: "1111"
+    morning_digest_time: null
+    morning_digest_enabled: true
+  - id: mama
+    name: Мама
+    role: parent
+    telegram_user_id: null
+    pin: "2222"
+    morning_digest_time: null
+    morning_digest_enabled: true

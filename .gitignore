@@ -1,0 +1,13 @@
+.env
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+data/index.sqlite
+data/family.yaml
+data/users/*/.env
+data/family/.env
+data/state.sqlite
+web/node_modules/
+web/dist/
+.DS_Store

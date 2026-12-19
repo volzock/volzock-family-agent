@@ -1,0 +1,12 @@
+grants:
+- owner: mama
+  viewers:
+  - papa
+  family: false
+  expires_at: null
+  right: view
+requests:
+- id: 4472ada382
+  owner: mama
+  requester: papa
+  status: granted

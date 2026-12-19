@@ -1,0 +1,15 @@
+services:
+  server:
+    build: .
+    env_file: .env
+    volumes:
+      - ./run.yaml:/app/run.yaml:ro
+      - ./data:/app/data
+    expose:
+      - "8000"
+  web:
+    build: ./web
+    ports:
+      - "8080:80"
+    depends_on:
+      - server

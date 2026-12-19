@@ -1,0 +1,26 @@
+timezone: Europe/Moscow
+paths:
+  data: ./data
+  memory: ./data/memory
+  files: ./data/files
+  index: ./data/index.sqlite
+files:
+  max_upload_mb: 20
+bash:
+  timeout_sec: 15
+hitl:
+  timeout_sec: 300
+context:
+  memory_hits: 5
+  recent_turns: 12
+  tool_output_max_bytes: 16000
+  compaction_keep_turns: 8
+web:
+  backend: ""
+  search_backend: ""
+  extract_backend: ""
+  cache_ttl_sec: 300
+  extract_char_limit: 15000
+server:
+  host: 0.0.0.0
+  port: 8000

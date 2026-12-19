@@ -1,0 +1,181 @@
+from __future__ import annotations
+
+from family_agent.web_search import (
+    PROVIDERS,
+    WebToolkit,
+    is_safe_url,
+    normalize_result_url,
+    search_fail,
+    search_ok,
+    truncate_page,
+)
+
+
+SEARCH_ENV = (
+    "TAVILY_API_KEY",
+    "FIRECRAWL_API_KEY",
+    "FIRECRAWL_API_URL",
+    "BRAVE_SEARCH_API_KEY",
+    "SEARXNG_URL",
+)
+
+
+def clear_search_env(monkeypatch):
+    for name in SEARCH_ENV:
+        monkeypatch.delenv(name, raising=False)
+
+
+def test_search_rejects_empty_query(home, monkeypatch):
+    clear_search_env(monkeypatch)
+    toolkit = WebToolkit(home)
+    result = toolkit.search("  ")
+    assert result["success"] is False
+
+
+def test_autodetect_falls_back_to_ddgs(home, monkeypatch):
+    clear_search_env(monkeypatch)
+    toolkit = WebToolkit(home)
+    assert toolkit.search_backend() == "ddgs"
+    assert toolkit.extract_backend() == "local"
+
+
+def test_search_backend_pin_beats_autodetect(home, monkeypatch):
+    clear_search_env(monkeypatch)
+    monkeypatch.setenv("TAVILY_API_KEY", "tvly-test")
+    home.web_search_backend = "ddgs"
+    toolkit = WebToolkit(home)
+    assert toolkit.search_backend() == "ddgs"
+    assert toolkit.extract_backend() == "tavily"
+
+
+def test_search_cache_and_rescue(home, monkeypatch):
+    clear_search_env(monkeypatch)
+    calls = {"tavily": 0, "ddgs": 0}
+
+    def tavily_search(query, limit=5):
+        calls["tavily"] += 1
+        return search_fail("квота кончилась")
+
+    def ddgs_search(query, limit=5):
+        calls["ddgs"] += 1
+        return search_ok(
+            [{"title": "Молоко", "url": "https://example.com/milk", "description": "цена", "position": 1}]
+        )
+
+    monkeypatch.setattr(PROVIDERS["tavily"], "search", tavily_search)
+    monkeypatch.setattr(PROVIDERS["tavily"], "is_available", lambda: True)
+    monkeypatch.setattr(PROVIDERS["ddgs"], "search", ddgs_search)
+    monkeypatch.setattr(PROVIDERS["ddgs"], "is_available", lambda: True)
+    home.web_search_backend = "tavily"
+    toolkit = WebToolkit(home)
+    first = toolkit.search("молоко", 5)
+    second = toolkit.search("Молоко", 3)
+    assert first["success"] is True
+    assert first["rescued_from"] == "tavily"
+    assert second["rescued_from"] == "tavily"
+    assert calls == {"tavily": 2, "ddgs": 2}
+
+
+def test_successful_search_is_cached(home, monkeypatch):
+    clear_search_env(monkeypatch)
+    calls = {"n": 0}
+
+    def ddgs_search(query, limit=5):
+        calls["n"] += 1
+        return search_ok(
+            [
+                {"title": "A", "url": "https://example.com/a", "description": "", "position": 1},
+                {"title": "B", "url": "https://example.com/b", "description": "", "position": 2},
+            ]
+        )
+
+    monkeypatch.setattr(PROVIDERS["ddgs"], "search", ddgs_search)
+    monkeypatch.setattr(PROVIDERS["ddgs"], "is_available", lambda: True)
+    toolkit = WebToolkit(home)
+    first = toolkit.search("хлеб", 5)
+    second = toolkit.search("хлеб", 1)
+    assert calls["n"] == 1
+    assert len(first["data"]["web"]) == 2
+    assert len(second["data"]["web"]) == 1
+
+
+def test_extract_blocks_private_urls(home, monkeypatch):
+    clear_search_env(monkeypatch)
+    toolkit = WebToolkit(home)
+    result = toolkit.extract(["http://127.0.0.1/secret", "http://localhost/admin", "file:///etc/passwd"])
+    assert result["success"] is True
+    assert all("внутреннюю" in item["error"] or "запрещённую" in item["error"] for item in result["results"])
+    assert is_safe_url("http://192.168.0.10/") is False
+    assert is_safe_url("http://169.254.169.254/") is False
+
+
+def test_extract_truncates_and_stores(home, monkeypatch):
+    clear_search_env(monkeypatch)
+    long_text = "начало " + ("середина " * 400) + " конец"
+
+    def local_extract(urls):
+        return [{"url": urls[0], "title": "Длинная", "content": long_text}]
+
+    monkeypatch.setattr(PROVIDERS["local"], "extract", local_extract)
+    toolkit = WebToolkit(home)
+    result = toolkit.extract(["https://example.com/long"], char_limit=2000)
+    page = result["results"][0]
+    assert page["truncated"] is True
+    assert "начало" in page["content"]
+    assert "конец" in page["content"]
+    stored = list((home.data_dir / "web_cache").glob("*.md"))
+    assert stored
+    assert stored[0].read_text(encoding="utf-8") == long_text
+
+
+def test_normalize_ddg_redirect():
+    wrapped = "https://duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.com%2Fmilk"
+    assert normalize_result_url(wrapped) == "https://example.com/milk"
+
+
+def test_truncate_keeps_head_and_tail():
+    text, truncated = truncate_page("a" * 100 + "MID" + "z" * 100, 40)
+    assert truncated is True
+    assert text.startswith("a")
+    assert text.endswith("z")
+
+
+def test_toolbelt_exposes_web_tools(home):
+    from family_agent.bash import JailedBash
+    from family_agent.calendar_acl import CalendarAcl
+    from family_agent.calendar_store import CalendarStore
+    from family_agent.capabilities import CapabilityResolver
+    from family_agent.filesystem import FamilyFilesystem
+    from family_agent.identity import IdentityStore
+    from family_agent.index import MemoryIndex
+    from family_agent.mcp_client import McpHub
+    from family_agent.memory import MemoryStore
+    from family_agent.shares import ShareStore
+    from family_agent.shopping import ShoppingList
+    from family_agent.tasks import TaskStore
+    from family_agent.tools import ToolBelt
+
+    identity = IdentityStore(home)
+    index = MemoryIndex(home.index_path)
+    acl = CalendarAcl(home.calendar_acl)
+    memory = MemoryStore(home, index, acl)
+    fs = FamilyFilesystem(home, index)
+    shares = ShareStore(home.shares_yaml)
+    tools = ToolBelt(
+        home,
+        identity,
+        memory,
+        ShoppingList(memory),
+        CalendarStore(memory, acl),
+        acl,
+        TaskStore(memory),
+        fs,
+        JailedBash(home, fs),
+        CapabilityResolver(home, shares),
+        shares,
+        McpHub(),
+    )
+    names = tools.names([])
+    assert "web_search" in names
+    assert "web_extract" in names
+    assert tools.needs_hitl("web_search", {"query": "погода"}) is None

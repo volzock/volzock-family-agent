@@ -1,0 +1,81 @@
+Metadata-Version: 2.4
+Name: family-agent
+Version: 0.1.0
+Summary: Домашний семейный ReAct-агент
+Requires-Python: >=3.12
+Description-Content-Type: text/markdown
+Requires-Dist: fastapi>=0.115
+Requires-Dist: uvicorn[standard]>=0.32
+Requires-Dist: aiogram>=3.15
+Requires-Dist: httpx>=0.27
+Requires-Dist: openai>=1.55
+Requires-Dist: pyyaml>=6.0
+Requires-Dist: python-dotenv>=1.0
+Requires-Dist: apscheduler>=3.10
+Requires-Dist: mcp>=1.2
+Requires-Dist: python-multipart>=0.0.12
+Requires-Dist: itsdangerous>=2.2
+Requires-Dist: ddgs>=9.0
+Provides-Extra: dev
+Requires-Dist: pytest>=8.3; extra == "dev"
+Requires-Dist: pytest-asyncio>=0.24; extra == "dev"
+
+# Семейный агент
+
+Домашний ReAct-агент для семьи: общая и личная память в Markdown, календарь, задачи, покупки, файлы, навыки и MCP. Telegram и веб-чат ходят в один сервер. Фронт живёт в отдельном контейнере.
+
+## Что умеет
+
+- Помнит семейные факты в `data/memory`.
+- Ведёт семейный и личные календари. В вебе есть месячная сетка. Чужой календарь можно смотреть только после разрешения владельца.
+- Ведёт доску задач со статусами `todo`, `doing`, `done`. Карточки можно перетаскивать между колонками и на эпики.
+- Хранит историю чатов каждого человека: можно открыть прошлый диалог или начать новый.
+- Присылает утреннюю сводку в час, который человек назвал сам.
+- Работает с файлами через bash только в `/family` и `/me`.
+- Перед MCP и перед bash, который меняет файлы, спрашивает подтверждение.
+- Ищет в интернете через `web_search` и читает страницы через `web_extract`.
+
+## Запуск через Docker
+
+```bash
+cp run.yaml.example run.yaml
+cp data/family.yaml.example data/family.yaml
+cp .env.example .env
+docker compose up --build
+```
+
+Веб-чат открывается на [http://localhost:8080](http://localhost:8080). Данные остаются в `./data` после пересоздания контейнеров.
+
+В `data/family.yaml` задайте PIN, Telegram user id и имена. В `.env` — `OPENAI_API_KEY`, при необходимости `OPENAI_BASE_URL`, `OPENAI_MODEL` и `TELEGRAM_BOT_TOKEN`. Для поиска без ключа используется DuckDuckGo. Ключи `TAVILY_API_KEY`, `FIRECRAWL_API_KEY`, `BRAVE_SEARCH_API_KEY` или `SEARXNG_URL` включают другие поисковые бэкенды.
+
+Пути к памяти, файлам и индексу лежат в `run.yaml`. Внутри контейнера корень проекта — `/app`, поэтому относительные пути `./data/...` указывают на смонтированный том.
+
+## Локально без Docker
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -e ".[dev]"
+cp .env.example .env
+family-agent
+```
+
+Фронт в разработке:
+
+```bash
+cd web
+npm install
+npm run dev
+```
+
+Vite на порту 5173 проксирует `/api` на FastAPI `8000`.
+
+## Вход
+
+В примере PIN папы `1111`, PIN мамы `2222`. При первом сообщении агент спрашивает, во сколько присылать план на день.
+
+## Тесты
+
+```bash
+pytest
+```
