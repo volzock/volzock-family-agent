@@ -1,10 +1,14 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from dataclasses import dataclass, field
+from fnmatch import fnmatchcase
 from pathlib import Path
 from typing import Any
+
+import yaml
 
 FRONTMATTER = re.compile(r"^---\n(.*?)\n---\n?(.*)$", re.S)
 AGENT_ID = re.compile(r"^[a-z][a-z0-9_-]{0,40}$")
@@ -68,6 +72,14 @@ class AgentSpec:
     steps: int = 8
     owner: str = "family"
     path: str = ""
+    permissions: list[dict[str, str]] = field(default_factory=list)
+
+    def effect(self, action, resource="*"):
+        result = "allow"
+        for rule in self.permissions:
+            if fnmatchcase(action, rule["action"]) and fnmatchcase(resource, rule["resource"]):
+                result = rule["effect"]
+        return result
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -83,6 +95,7 @@ class AgentSpec:
             "hidden": self.hidden,
             "disabled": self.disabled,
             "steps": self.steps,
+            "permissions": self.permissions,
             "owner": self.owner,
             "path": self.path,
             "primary": self.mode in {"primary", "all"},
@@ -91,52 +104,60 @@ class AgentSpec:
 
 
 def builtins() -> dict[str, AgentSpec]:
-    return {
-        "family": AgentSpec(
-            id="family",
-            description="Домашний агент семьи: память, календарь, задачи, файлы и поиск",
-            mode="primary",
-            system=(
-                "Ты домашний семейный агент. Помогай с памятью, календарём, задачами, "
-                "покупками, файлами и поиском. Для узкой работы запускай субагента через subagent."
-            ),
-            color="#2f5d50",
-            owner="family",
-        ),
-        "planner": AgentSpec(
-            id="planner",
-            description="Планирует день: календарь, задачи и напоминания",
+    from .services.client import SYSTEM_TOOLS
+
+    def service(name, description, color, *groups):
+        tools = ["read_memory", "search_memory", "skill", "subagent", "list_agents"]
+        for group in groups:
+            tools.extend(SYSTEM_TOOLS[group].split())
+        return AgentSpec(
+            name,
+            description,
             mode="all",
-            system="Ты планировщик семьи. Смотри календарь и задачи, предлагай реалистичный план. Не меняй чужие личные записи.",
-            tools=[
-                "search_memory",
-                "read_memory",
-                "list_tasks",
-                "add_task",
-                "update_task",
-                "complete_task",
-                "list_epics",
-                "list_events",
-                "add_event",
-                "update_event",
-                "set_reminder",
-                "skill",
-            ],
-            skills=["calendar", "tasks"],
-            color="#8a5a2b",
-            owner="family",
+            color=color,
+            tools=tools,
+            mcp=["system:" + group for group in groups],
+            system=description + ". Уточняй недостающие данные. Другие операции поручай специалистам.",
+        )
+
+    return {
+        "general": AgentSpec(
+            "general",
+            "Универсальный семейный помощник",
+            system="Простые просьбы выполняй сам. Независимые части сложной задачи поручай специалистам параллельно. Собери единый ответ.",
         ),
+        "planner": service("planner", "Планирование, задачи и календарь", "#aa6e32", "tasks", "calendar"),
+        "lists": service("lists", "Списки и покупки", "#477ac0", "lists"),
+        "notifications": service("notifications", "Напоминания и уведомления", "#9366ba", "notifications"),
         "explore": AgentSpec(
-            id="explore",
-            description="Ищет в интернете и в семейной памяти, ничего не меняет",
+            "explore",
+            "Изолированный поиск в интернете",
             mode="subagent",
-            system="Ты исследователь. Ищи факты через web_search и web_extract, при необходимости читай память. Ничего не записывай.",
-            tools=["web_search", "web_extract", "search_memory", "read_memory", "skill"],
-            color="#3d6b8c",
+            tools=["web_search", "web_extract"],
+            color="#327c89",
             steps=6,
-            owner="family",
+            system="Ищи и сопоставляй факты. Проверяй выводы по нескольким источникам.",
         ),
     }
+
+
+def parse_frontmatter(raw: str) -> tuple[dict[str, Any], str]:
+    match = FRONTMATTER.match(raw)
+    if not match:
+        return {}, raw.strip()
+    try:
+        # Keep scalar strings such as skill names and legacy unquoted descriptions.
+        meta = yaml.load(match.group(1), Loader=yaml.BaseLoader) or {}
+        if not isinstance(meta, dict):
+            raise ValueError("Ожидается заголовок YAML")
+        for key in ("hidden", "disabled"):
+            if key in meta:
+                meta[key] = str(meta[key]).lower() == "true"
+        return meta, match.group(2).strip()
+    except yaml.YAMLError:
+        if "permissions:" in match.group(1):
+            raise ValueError("Некорректные правила доступа")
+        return _legacy_frontmatter(raw)
 
 
 def _parse_scalar(value: str) -> Any:
@@ -148,7 +169,7 @@ def _parse_scalar(value: str) -> Any:
     return text
 
 
-def parse_frontmatter(raw: str) -> tuple[dict[str, Any], str]:
+def _legacy_frontmatter(raw: str) -> tuple[dict[str, Any], str]:
     match = FRONTMATTER.match(raw)
     if not match:
         return {}, raw.strip()
@@ -184,6 +205,14 @@ def _as_list(value: Any) -> list[str]:
 
 
 def spec_from_mapping(agent_id: str, raw: dict[str, Any], owner: str, path: str = "") -> AgentSpec:
+    rules = raw.get("permissions") or []
+    if not isinstance(rules, list) or any(
+        not isinstance(rule, dict)
+        or rule.get("effect") not in ("allow", "ask", "deny")
+        or not all(isinstance(rule.get(k), str) and rule[k] for k in ("action", "resource"))
+        for rule in rules
+    ):
+        raise ValueError("Проверьте правила доступа")
     mode = str(raw.get("mode") or "primary")
     if mode not in {"primary", "subagent", "all"}:
         mode = "primary"
@@ -199,10 +228,19 @@ def spec_from_mapping(agent_id: str, raw: dict[str, Any], owner: str, path: str 
         color=str(raw.get("color") or "#2f5d50"),
         hidden=bool(raw.get("hidden")),
         disabled=bool(raw.get("disabled")),
-        steps=int(raw.get("steps") or 8),
+        steps=max(1, min(64, int(raw.get("steps") or 8))),
+        permissions=rules,
         owner=owner,
         path=path,
     )
+
+
+# Exact copies shipped before the five-agent preset. Keep modified files as overrides.
+LEGACY_PRESETS = {
+    "family.md": "7412caa709830fd5d107adeeb58e8e99ad60c3dff1c94fea8a3247f4e9f94476",
+    "explore.md": "330d5ecc2ddb5734d1f6f780c3bb4c7737367f2f1f3ab85ab553f705e0df68ff",
+    "planner.md": "116689740852b6a44bb06863fd2214e64a39a5bf6796c99f7eadf69fd6fbd1e2",
+}
 
 
 def load_markdown_agents(folder: Path, owner: str) -> dict[str, AgentSpec]:
@@ -210,9 +248,14 @@ def load_markdown_agents(folder: Path, owner: str) -> dict[str, AgentSpec]:
     if not folder.exists():
         return found
     for path in sorted(folder.rglob("*.md")):
-        meta, body = parse_frontmatter(path.read_text(encoding="utf-8"))
+        raw = path.read_text(encoding="utf-8")
+        if owner == "family" and hashlib.sha256(raw.encode()).hexdigest() == LEGACY_PRESETS.get(path.name):
+            continue
+        meta, body = parse_frontmatter(raw)
         agent_id = str(meta.get("name") or path.stem)
-        spec = spec_from_mapping(agent_id, {**meta, "system": body or meta.get("system") or ""}, owner, str(path))
+        spec = spec_from_mapping(
+            agent_id, {**meta, "system": body or meta.get("system") or ""}, owner, str(path)
+        )
         found[agent_id] = spec
     return found
 
@@ -223,7 +266,7 @@ def merge_agent(base: AgentSpec, overlay: AgentSpec) -> AgentSpec:
     for key in ("description", "mode", "system", "model", "color", "owner", "path"):
         if extra.get(key):
             data[key] = extra[key]
-    for key in ("skills", "mcp", "tools"):
+    for key in ("skills", "mcp", "tools", "permissions"):
         if extra.get(key):
             data[key] = extra[key]
     data["hidden"] = extra["hidden"] if overlay.path or overlay.hidden else data["hidden"]
@@ -234,32 +277,23 @@ def merge_agent(base: AgentSpec, overlay: AgentSpec) -> AgentSpec:
 
 
 def render_markdown(spec: AgentSpec) -> str:
-    lines = [
-        "---",
-        f"description: {spec.description}",
-        f"mode: {spec.mode}",
-        f"color: \"{spec.color}\"",
-        f"steps: {spec.steps}",
-    ]
-    if spec.model:
-        lines.append(f"model: {spec.model}")
-    if spec.skills:
-        lines.append("skills:")
-        lines.extend(f"  - {item}" for item in spec.skills)
-    if spec.mcp:
-        lines.append("mcp:")
-        lines.extend(f"  - {item}" for item in spec.mcp)
-    if spec.tools:
-        lines.append("tools:")
-        lines.extend(f"  - {item}" for item in spec.tools)
-    lines.append("---")
-    lines.append("")
-    lines.append(spec.system.strip() or spec.description)
-    lines.append("")
-    return "\n".join(lines)
+    meta = {
+        k: v
+        for k, v in spec.as_dict().items()
+        if k not in {"id", "system", "owner", "path", "primary", "subagent"} and v
+    }
+    header = yaml.safe_dump(meta, allow_unicode=True, sort_keys=False)
+    return f"---\n{header}---\n\n{spec.system.strip() or spec.description}\n"
 
 
 def save_agent(folder: Path, spec: AgentSpec) -> Path:
+    spec_from_mapping(spec.id, spec.as_dict(), spec.owner)
+    if spec.mode not in {"primary", "subagent", "all"}:
+        raise ValueError("Недопустимый режим")
+    if spec.id == "general":
+        spec.mode = "primary"
+    if spec.id == "explore":
+        spec.mode, spec.tools, spec.skills, spec.mcp = "subagent", ["web_search", "web_extract"], [], []
     if not AGENT_ID.match(spec.id):
         raise ValueError("Имя агента: латиница, цифры, дефис")
     folder.mkdir(parents=True, exist_ok=True)
@@ -274,7 +308,7 @@ def ensure_config(path: Path) -> dict[str, Any]:
     else:
         raw = {}
     raw.setdefault("$schema", "https://opencode.ai/config.json")
-    raw.setdefault("default_agent", "family")
+    raw.setdefault("default_agent", "general")
     raw.setdefault("agents", {})
     raw.setdefault("mcp", {}).setdefault("servers", {})
     raw.setdefault("skills", ["./skills"])

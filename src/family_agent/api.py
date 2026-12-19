@@ -8,6 +8,7 @@ from fastapi.responses import FileResponse
 from itsdangerous import BadSignature, URLSafeSerializer
 from pydantic import BaseModel, Field
 
+from family_agent.agents import builtins, parse_frontmatter, render_markdown, spec_from_mapping
 from family_agent.runtime import AgentRuntime
 from family_agent.subtasks import suggest_subtasks
 from family_agent.tools import ToolError
@@ -25,6 +26,11 @@ class ChatBody(BaseModel):
     chat_id: str | None = None
     agent_id: str | None = None
     web_search: bool | None = None
+    session_id: str | None = None
+
+
+class RunControl(BaseModel):
+    prompt: str | None = Field(default=None, min_length=1, max_length=4000)
 
 
 class ChatPatchBody(BaseModel):
@@ -34,6 +40,10 @@ class ChatPatchBody(BaseModel):
 class ChatCreateBody(BaseModel):
     title: str | None = None
     agent_id: str | None = None
+
+
+class AgentSource(BaseModel):
+    source: str = Field(max_length=64000)
 
 
 class AgentBody(BaseModel):
@@ -46,9 +56,13 @@ class AgentBody(BaseModel):
     tools: list[str] | None = None
     color: str | None = None
     scope: str | None = None
+    model: str | None = None
+    steps: int | None = Field(default=None, ge=1, le=64)
+    permissions: list[dict[str, str]] | None = None
 
 
 class AgentSelectBody(BaseModel):
+    chat_id: str | None = None
     agent_id: str
 
 
@@ -119,6 +133,10 @@ def create_app(runtime: AgentRuntime) -> FastAPI:
             raise HTTPException(401, "Сессия недействительна") from exc
         return data["member_id"]
 
+    from .extensions import install
+
+    install(app, runtime, current_member)
+
     @app.get("/api/health")
     def health():
         return {"ok": True}
@@ -165,18 +183,36 @@ def create_app(runtime: AgentRuntime) -> FastAPI:
             if spec.hidden:
                 continue
             item = spec.as_dict()
+            item.pop("path", None)
+            item["source"] = render_markdown(spec)
             item["id"] = agent_id
             item["selected"] = agent_id == selected
             items.append(item)
         skills = runtime.capabilities.skills_for(member_id)
+        servers = set(runtime.capabilities.mcp_servers_for(member_id))
+        if runtime.distributed:
+            from .services.client import GROUPS
+
+            servers.update("system:" + name for name in GROUPS)
         return {
             "selected": selected,
+            "model": runtime.settings.openai_model,
+            "presets": {k: v.as_dict() for k,v in builtins().items()},
             "default_agent": runtime.capabilities.default_agent_id(member_id),
             "agents": items,
             "skills": sorted({skill.id for skill in skills.values()}),
-            "mcp": sorted(runtime.capabilities.mcp_servers_for(member_id)),
+            "mcp": sorted(servers),
             "tools": runtime.tools.names([]),
         }
+
+    @app.post("/api/agents/{agent_id}/preview")
+    def preview_agent(agent_id: str, body: AgentSource, request: Request):
+        member_id = current_member(request)
+        try:
+            meta, prompt = parse_frontmatter(body.source)
+            return spec_from_mapping(agent_id, {**meta, "system": prompt}, member_id).as_dict()
+        except (ValueError, TypeError) as exc:
+            raise HTTPException(400, "Проверьте YAML и правила доступа") from exc
 
     @app.post("/api/agents")
     def add_agent(body: AgentBody, request: Request):
@@ -186,6 +222,7 @@ def create_app(runtime: AgentRuntime) -> FastAPI:
                 member_id,
                 {
                     "id": body.id,
+                    **body.model_dump(include={"steps", "model", "permissions"}, exclude_none=True),
                     "description": body.description or body.id,
                     "mode": body.mode or "primary",
                     "system": body.system or body.description or body.id,
@@ -208,12 +245,11 @@ def create_app(runtime: AgentRuntime) -> FastAPI:
                 member_id,
                 agent_id,
                 {
+                    **body.model_dump(include={"steps", "model", "permissions"}, exclude_none=True),
                     "description": body.description,
                     "mode": body.mode,
                     "system": body.system,
-                    "skills": body.skills if body.skills is not None else [],
-                    "mcp": body.mcp if body.mcp is not None else [],
-                    "tools": body.tools if body.tools is not None else [],
+                    **body.model_dump(include={"skills","mcp","tools"}, exclude_none=True),
                     "color": body.color,
                     "scope": body.scope,
                 },
@@ -225,29 +261,46 @@ def create_app(runtime: AgentRuntime) -> FastAPI:
     @app.post("/api/agents/select")
     def select_agent(body: AgentSelectBody, request: Request):
         member_id = current_member(request)
-        spec = runtime.capabilities.agents_for(member_id).get(body.agent_id)
-        if not spec or spec.mode == "subagent":
-            raise HTTPException(400, "Этого агента нельзя выбрать основным")
-        runtime.sessions.select_agent(member_id, body.agent_id)
-        chats = runtime.sessions.list_chats(member_id, body.agent_id)
-        chat = chats[0] if chats else runtime.sessions.create_chat(member_id, agent_id=body.agent_id)
-        return {"agent_id": body.agent_id, "chat": chat}
+        try:
+            chat_id = runtime.sessions.ensure_chat(member_id, body.chat_id)
+            chat = runtime.switch_agent(member_id, chat_id, body.agent_id)
+        except (ValueError, KeyError) as exc:
+            raise HTTPException(400, str(exc)) from exc
+        return {"agent_id": chat["agent_id"], "chat": chat}
 
     @app.get("/api/chats")
-    def list_chats(request: Request, agent_id: str | None = None):
+    def list_chats(request: Request):
         member_id = current_member(request)
-        selected = agent_id or runtime.sessions.selected_agent(member_id)
-        chats = runtime.sessions.list_chats(member_id, selected)
-        if not chats:
-            chats = [runtime.sessions.create_chat(member_id, agent_id=selected)]
-        return chats
+        return runtime.sessions.list_chats(member_id) or [
+            runtime.sessions.create_chat(member_id, agent_id=runtime.capabilities.default_agent_id(member_id))
+        ]
 
     @app.post("/api/chats")
     def create_chat(body: ChatCreateBody, request: Request):
         member_id = current_member(request)
-        agent_id = body.agent_id or runtime.sessions.selected_agent(member_id)
+        agent_id = body.agent_id or runtime.capabilities.default_agent_id(member_id)
+        if agent_id == "family":
+            agent_id = "general"
+        spec = runtime.capabilities.agents_for(member_id).get(agent_id)
+        if not spec or spec.hidden or spec.mode == "subagent":
+            raise HTTPException(400, "Этого агента нельзя выбрать основным")
         runtime.sessions.select_agent(member_id, agent_id)
         return runtime.sessions.create_chat(member_id, body.title or "Новый чат", agent_id)
+
+    @app.get("/api/chats/{chat_id}/runs")
+    def runs(chat_id: str, request: Request):
+        member = current_member(request)
+        return runtime.runs.list(member, chat_id)
+
+    @app.post("/api/chats/{chat_id}/runs/{run_id}")
+    def control(chat_id: str, run_id: str, body: RunControl, request: Request):
+        try:
+            runtime.runs.control(current_member(request), chat_id, run_id, body.prompt)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        except KeyError as exc:
+            raise HTTPException(404, str(exc)) from exc
+        return {"ok": True}
 
     @app.patch("/api/chats/{chat_id}")
     def patch_chat(chat_id: str, body: ChatPatchBody, request: Request):
@@ -289,7 +342,10 @@ def create_app(runtime: AgentRuntime) -> FastAPI:
                 chat_id=body.chat_id,
                 agent_id=body.agent_id,
                 web_search=body.web_search,
+                session_id=body.session_id,
             )
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
         except KeyError as exc:
             raise HTTPException(404, str(exc)) from exc
         chat_id = runtime.sessions.ensure_chat(member_id, body.chat_id)
@@ -302,7 +358,7 @@ def create_app(runtime: AgentRuntime) -> FastAPI:
         }
 
     @app.post("/api/upload")
-    async def upload(
+    def upload(
         request: Request,
         file: UploadFile = File(...),
         path: str | None = Form(None),
@@ -310,7 +366,24 @@ def create_app(runtime: AgentRuntime) -> FastAPI:
         chat_id: str | None = Form(None),
     ):
         member_id = current_member(request)
-        data = await file.read()
+        if chat_id:
+            runtime.sessions.get_chat(member_id, chat_id)
+        data = file.file.read(runtime.settings.max_upload_bytes + 1)
+        if runtime.distributed:
+            from uuid import uuid4
+
+            from .services.uploads import upload as store_upload
+
+            return store_upload(
+                runtime,
+                member_id,
+                request.headers.get("idempotency-key") or uuid4().hex,
+                chat_id,
+                file.filename or "file.bin",
+                data,
+                path,
+                personal,
+            )
         virtual = runtime.fs.save_upload(
             member_id, file.filename or "file.bin", data, dest_virtual=path, personal=personal
         )
@@ -389,7 +462,7 @@ def create_app(runtime: AgentRuntime) -> FastAPI:
         try:
             return runtime.calendar.update_event(
                 member_id,
-                event_id,
+                event_id=event_id,
                 title=body.title,
                 date=body.date,
                 time=body.time,
@@ -440,6 +513,8 @@ def create_app(runtime: AgentRuntime) -> FastAPI:
         except KeyError as exc:
             raise HTTPException(404, "Человек не найден") from exc
         item = runtime.calendar_acl.request(owner_id, member_id)
+        if runtime.distributed:
+            return item
         requester = runtime.identity.family.by_id(member_id)
         runtime._notify(
             owner_id,
@@ -506,8 +581,10 @@ def create_app(runtime: AgentRuntime) -> FastAPI:
         try:
             return runtime.tasks.update_task(
                 member_id,
-                task_id,
-                subtasks=[item.model_dump() for item in body.subtasks] if body.subtasks is not None else None,
+                task_id=task_id,
+                subtasks=[item.model_dump() for item in body.subtasks]
+                if body.subtasks is not None
+                else None,
                 title=body.title,
                 status=body.status,
                 assignee=body.assignee,
@@ -546,7 +623,7 @@ def create_app(runtime: AgentRuntime) -> FastAPI:
         try:
             return runtime.tasks.update_epic(
                 member_id,
-                epic_id,
+                epic_id=epic_id,
                 title=body.title,
                 status=body.status,
                 note=body.note,

@@ -19,6 +19,7 @@ class Member:
     morning_digest_time: str | None = None
     morning_digest_enabled: bool = True
     pending_digest: str | None = None
+    avatar: str | None = None
 
 
 @dataclass
@@ -114,6 +115,9 @@ class IdentityStore:
 
     def save(self) -> None:
         save_family(self.settings.family_yaml, self.family)
+
+    def save_member(self, member):
+        self.save()
 
     def authenticate_web(self, member_id: str, pin: str) -> Member:
         member = self.family.by_id(member_id)

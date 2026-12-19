@@ -10,13 +10,23 @@ import {
   CalendarRange,
   LoaderCircle,
 } from "lucide-react";
+import RunCards from "./RunCards";
 const prompts = [
   [CalendarDays, "План на день", "Расскажи о планах на сегодня"],
   [SquareCheckBig, "Мои задачи", "Какие задачи у меня остались?"],
   [ShoppingBasket, "Что купить?", "Покажи список покупок"],
   [CalendarRange, "План недели", "Помоги спланировать неделю"],
 ];
-export default function Thread({ messages, busy, fill, notify, me }) {
+export default function Thread({
+  messages,
+  busy,
+  fill,
+  notify,
+  me,
+  runs,
+  send,
+  chatId,
+}) {
   const ref = useRef(null);
   useEffect(() => {
     ref.current.scrollTop = ref.current.scrollHeight;
@@ -55,6 +65,12 @@ export default function Thread({ messages, busy, fill, notify, me }) {
               Скачать {f.name}
             </a>
           ))}
+          {m.role === "assistant" && (
+            <RunCards
+              {...{ send, chatId, busy, notify }}
+              runs={runs.filter((r) => r.message_id === m.id)}
+            />
+          )}
           <footer>
             {m.created_at && (
               <time>
@@ -82,6 +98,10 @@ export default function Thread({ messages, busy, fill, notify, me }) {
           </footer>
         </article>
       ))}
+      <RunCards
+        {...{ send, chatId, busy, notify }}
+        runs={runs.filter((r) => !r.message_id)}
+      />
       {busy && (
         <p role="status" className="row">
           <LoaderCircle className="spin" />

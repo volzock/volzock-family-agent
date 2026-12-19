@@ -27,6 +27,14 @@ class MemoryIndex:
         title: str,
         body: str,
     ) -> None:
+        if not isinstance(self.conn, sqlite3.Connection):
+            self.conn.execute(
+                """INSERT INTO memory_fts(path,owner,visibility,title,body) VALUES(?,?,?,?,?)
+                ON CONFLICT(path) DO UPDATE SET owner=excluded.owner,visibility=excluded.visibility,
+                title=excluded.title,body=excluded.body""",
+                (rel, owner or "", visibility, title, body),
+            )
+            return
         self.conn.execute("DELETE FROM memory_fts WHERE path = ?", (rel,))
         self.conn.execute(
             "INSERT INTO memory_fts(path, owner, visibility, title, body) VALUES (?, ?, ?, ?, ?)",
@@ -34,10 +42,18 @@ class MemoryIndex:
         )
         self.conn.commit()
 
-    def search(self, query: str, limit: int = 5) -> list[dict]:
+    def search(self, query: str, limit: int = 5, member_id: str | None = None) -> list[dict]:
         q = query.strip()
         if not q:
             return []
+        if not isinstance(self.conn, sqlite3.Connection):
+            return self.conn.execute(
+                """SELECT path,owner,visibility,title,
+                ts_headline('russian',body,query) AS snippet FROM memory_fts,
+                websearch_to_tsquery('russian',?) query WHERE document @@ query
+                AND (visibility='family' OR owner=?) ORDER BY ts_rank(document,query) DESC LIMIT ?""",
+                (" OR ".join(q.split()), member_id, limit),
+            ).fetchall()
         try:
             rows = self.conn.execute(
                 """

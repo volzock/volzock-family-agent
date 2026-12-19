@@ -59,19 +59,21 @@ class HitlStore:
 
     def resolve(self, item_id: str, approver_id: str, approved: bool) -> dict[str, Any]:
         item = self.get(item_id)
-        if item["status"] != "pending":
-            return item
         if item["approver_id"] != approver_id:
             raise PermissionError("Подтвердить может только назначенный человек")
-        status = "approved" if approved else "denied"
-        self.conn.execute("UPDATE hitl SET status = ? WHERE id = ?", (status, item_id))
+        now = datetime.now().isoformat(timespec="seconds")
+        self.conn.execute(
+            """UPDATE hitl SET status=CASE WHEN expires_at<=? THEN 'expired' ELSE ? END
+               WHERE id=? AND approver_id=? AND status='pending'""",
+            (now, "approved" if approved else "denied", item_id, approver_id),
+        )
         self.conn.commit()
         return self.get(item_id)
 
     def expire_old(self) -> None:
         now = datetime.now().isoformat(timespec="seconds")
         self.conn.execute(
-            "UPDATE hitl SET status = 'expired' WHERE status = 'pending' AND expires_at < ?",
+            "UPDATE hitl SET status = 'expired' WHERE status = 'pending' AND expires_at <= ?",
             (now,),
         )
         self.conn.commit()

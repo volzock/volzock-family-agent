@@ -355,7 +355,16 @@ class LocalExtractProvider(WebSearchProvider):
         pages = []
         for url in urls:
             try:
-                response = httpx.get(url, timeout=20, follow_redirects=True, headers={"User-Agent": "family-agent"})
+                target = url
+                for _ in range(6):
+                    if not is_safe_url(target):
+                        raise ValueError("Недоступный адрес")
+                    response = httpx.get(target, timeout=20, follow_redirects=False, headers={"User-Agent": "family-agent"})
+                    if not response.has_redirect_location:
+                        break
+                    target = str(response.url.join(response.headers["location"]))
+                else:
+                    raise ValueError("Слишком много перенаправлений")
                 if not is_safe_url(str(response.url)):
                     pages.append({"url": url, "title": "", "content": "", "error": "редирект во внутреннюю сеть"})
                     continue
@@ -551,7 +560,7 @@ class WebToolkit:
                 self.cache.store(provider.name, query, limit, result)
             return result
 
-    def extract(self, urls: list[Any], char_limit: int | None = None) -> dict[str, Any]:
+    def extract(self, urls: list[Any], char_limit: int | None = None, *, store=True) -> dict[str, Any]:
         if not isinstance(urls, list) or not urls:
             return {"success": False, "error": "web_extract нужен список urls"}
         try:
@@ -599,7 +608,7 @@ class WebToolkit:
             }
             if page.get("error"):
                 entry["error"] = page["error"]
-            if truncated:
+            if truncated and store:
                 stored = self._store_extract(str(page.get("url") or ""), str(page.get("content") or ""))
                 entry["note"] = (
                     f"Страница обрезана. Полный текст сохранён в {stored}. "

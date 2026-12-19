@@ -1,9 +1,17 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   X,
   HouseHeart,
+  UserRound,
+  Camera,
+  Blocks,
+  UsersRound,
+  ChevronsUpDown,
   MessageSquare,
   CalendarDays,
+  ListChecks,
+  Bell,
+  Check,
   SquareCheckBig,
   Sun,
   PanelLeft,
@@ -84,6 +92,7 @@ export const sections = {
   chat: ["Чат", MessageSquare],
   tasks: ["Задачи", SquareCheckBig],
   calendar: ["Календарь", CalendarDays],
+  lists: ["Списки", ListChecks],
 };
 export function Brand() {
   return (
@@ -95,6 +104,70 @@ export function Brand() {
     </div>
   );
 }
+function Notifications() {
+  const [items, setItems] = useState([]);
+  const [open, setOpen] = useState(false);
+  const [error, setError] = useState("");
+  useEffect(() => {
+    let live = true;
+    async function refresh() {
+      try {
+        const data = await api.notifications();
+        if (live) {
+          setItems(data);
+          setError("");
+        }
+      } catch (e) {
+        if (live) setError(e.message);
+      }
+    }
+    refresh();
+    const timer = setInterval(refresh, 20000);
+    return () => {
+      live = false;
+      clearInterval(timer);
+    };
+  }, [open]);
+  return (
+    <>
+      <button
+        className="notice-button"
+        title="Уведомления"
+        onClick={() => setOpen(true)}
+      >
+        <Bell />
+        {items.length || null}
+      </button>
+      {open && (
+        <Panel title="Уведомления" close={() => setOpen(false)}>
+          {error ? (
+            <p role="alert" className="error">
+              {error}
+            </p>
+          ) : !items.length ? (
+            <p className="empty">Новых уведомлений нет</p>
+          ) : (
+            items.map((item) => (
+              <div key={item.id} className="row">
+                <p style={{ whiteSpace: "pre-wrap" }}>{item.text}</p>
+                <button
+                  title="Прочитано"
+                  onClick={async () => {
+                    await api.markRead(item.id);
+                    setItems((old) => old.filter((x) => x.id !== item.id));
+                  }}
+                >
+                  <Check />
+                </button>
+              </div>
+            ))
+          )}
+        </Panel>
+      )}
+    </>
+  );
+}
+
 export function Navigation({
   me,
   tab,
@@ -109,7 +182,30 @@ export function Navigation({
   collapse,
   history,
   setHistory,
+  avatar,
+  editProfile,
 }) {
+  const input = useRef(null);
+  const [menu, setMenu] = useState(false);
+  const profile = me.services ? (
+    <button
+      className="user-trigger"
+      title="Меню пользователя"
+      aria-label="Меню пользователя"
+      aria-haspopup="dialog"
+      aria-expanded={menu}
+      onClick={() => {
+        setHistory(false);
+        setMenu(true);
+      }}
+    >
+      <PersonAvatar member={me} size={30} />
+      <strong>{me.name}</strong>
+      <ChevronsUpDown />
+    </button>
+  ) : (
+    <PersonAvatar member={me} size={30} />
+  );
   const recent = (
     <>
       <button
@@ -157,28 +253,40 @@ export function Navigation({
   );
   return (
     <>
+      <input
+        type="file"
+        hidden
+        ref={input}
+        accept="image/png,image/webp,image/jpeg"
+        onChange={(e) => {
+          if (e.target.files[0]) avatar(e.target.files[0]);
+          e.target.value = "";
+        }}
+      />
       <aside className="sidebar">
         <Brand />
 
         <nav>
-          {Object.entries(sections).map(([id, [label, Icon]]) => (
-            <button
-              key={id}
-              title={label}
-              aria-current={tab === id ? "page" : undefined}
-              onClick={() => go(id)}
-            >
-              <Icon />
-              <span>{label}</span>
-            </button>
-          ))}
+          {Object.entries(sections)
+            .filter(([id]) => id !== "lists" || me.services)
+            .map(([id, [label, Icon]]) => (
+              <button
+                key={id}
+                title={label}
+                aria-current={tab === id ? "page" : undefined}
+                onClick={() => go(id)}
+              >
+                <Icon />
+                <span>{label}</span>
+              </button>
+            ))}
         </nav>
         <div className="desktop">{recent}</div>
         <div className="bottom">
           {theme}
           <div className="profile">
-            <PersonAvatar member={me} size={30} />
-            <strong>{me.name}</strong>
+            {profile}
+            {!me.services && <strong>{me.name}</strong>}
             {logout}
           </div>
         </div>
@@ -189,7 +297,21 @@ export function Navigation({
         </button>
         <span>Семья</span>
         <ChevronRight />
-        {sections[tab][0]}
+        {tab === "extensions"
+          ? "Агенты и инструменты"
+          : tab === "admin"
+            ? "Пользователи"
+            : sections[tab][0]}
+        {me.services && <Notifications />}
+        {me.services && (
+          <button
+            className="mobile"
+            title="Меню пользователя"
+            onClick={() => setMenu(true)}
+          >
+            <PersonAvatar member={me} size={26} />
+          </button>
+        )}
         <button
           className="mobile"
           title="История и тема"
@@ -204,9 +326,73 @@ export function Navigation({
           </button>
         )}
       </header>
+      {menu && (
+        <Panel title="Меню пользователя" close={() => setMenu(false)}>
+          <div className="account-menu">
+            <div className="account-name">
+              <PersonAvatar member={me} size={46} />
+              <div>
+                <strong>{me.name}</strong>
+                <small>
+                  {me.is_admin ? "Администратор" : "Участник семьи"}
+                </small>
+              </div>
+            </div>
+            <button
+              onClick={() => {
+                setMenu(false);
+                editProfile();
+              }}
+            >
+              <UserRound />
+              Мой профиль
+            </button>
+            <button
+              onClick={() => {
+                setMenu(false);
+                input.current.click();
+              }}
+            >
+              <Camera />
+              Изменить аватар
+            </button>
+            <button
+              onClick={() => {
+                setMenu(false);
+                go("extensions");
+              }}
+            >
+              <Blocks />
+              Агенты и инструменты
+            </button>
+            {me.is_admin && (
+              <button
+                onClick={() => {
+                  setMenu(false);
+                  go("admin");
+                }}
+              >
+                <UsersRound />
+                Пользователи
+              </button>
+            )}
+            {theme}
+            <button
+              onClick={async () => {
+                await api.logout();
+                location.reload();
+              }}
+            >
+              <LogOut />
+              Выйти
+            </button>
+          </div>
+        </Panel>
+      )}
       {history && (
         <Panel title={me.name} close={() => setHistory(false)}>
           <div className="row">
+            <PersonAvatar member={me} size={30} />
             {theme}
             {logout}
           </div>

@@ -7,3 +7,8 @@ web/dist
 data/index.sqlite
 data/state.sqlite
 .git
+
+.env.*
+data/
+run.yaml
+.backups/

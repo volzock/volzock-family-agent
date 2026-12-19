@@ -4,7 +4,6 @@ import asyncio
 from typing import Any
 
 import httpx2
-
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 from mcp.client.streamable_http import streamable_http_client
@@ -55,6 +54,10 @@ class McpHub:
         spec = self.catalog.get(key)
         if not spec:
             raise KeyError(f"MCP {key} не найден")
+        if owner == "system":
+            from .services.client import GROUPS, headers
+
+            spec = {**spec, "headers": headers(GROUPS[server], spec["principal"])}
         return await self._call_tool(spec, inner, arguments)
 
     async def _list_tools(self, spec: dict[str, Any]) -> list[dict[str, Any]]:
@@ -66,7 +69,7 @@ class McpHub:
                     {
                         "name": tool.name,
                         "description": tool.description or "",
-                        "schema": tool.inputSchema if hasattr(tool, "inputSchema") else {},
+                        "schema": tool.input_schema,
                     }
                 )
             return listed
@@ -96,7 +99,21 @@ class _McpSession:
         spec = self.spec
         if spec.get("type") == "remote":
             headers = spec.get("headers") or {}
-            self._http = httpx2.AsyncClient(headers=headers)
+            hooks = {}
+            if spec.get("managed"):
+                from .extensions import endpoint
+
+                # Connect to the checked IP, preserving the original Host and TLS name.
+                origin, address = await asyncio.to_thread(endpoint, spec["url"])
+
+                async def pin_destination(request):
+                    if request.url != origin:
+                        raise ValueError("Перенаправление MCP запрещено")
+                    request.extensions["sni_hostname"] = origin.host
+                    request.url = origin.copy_with(host=address)
+
+                hooks = {"request": [pin_destination]}
+            self._http = httpx2.AsyncClient(headers=headers, timeout=8, trust_env=False, event_hooks=hooks)
             self._cm = streamable_http_client(spec["url"], http_client=self._http)
             read, write = await self._cm.__aenter__()
         else:

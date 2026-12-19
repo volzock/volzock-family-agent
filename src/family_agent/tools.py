@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import json
-from pathlib import Path
+import os
 from typing import Any, Callable
 
 from family_agent.bash import JailedBash
@@ -14,6 +14,7 @@ from family_agent.identity import IdentityStore
 from family_agent.mcp_client import McpHub, run_async
 from family_agent.memory import MemoryStore
 from family_agent.shares import ShareStore
+from family_agent.runs import public_query
 from family_agent.shopping import ShoppingList
 from family_agent.tasks import TaskStore
 from family_agent.web_search import WebToolkit
@@ -57,6 +58,9 @@ class ToolBelt:
         self.notify_cb = notify_cb
         self.outbound_files: list[dict[str, str]] = []
         self.web = WebToolkit(settings)
+        self.background = []
+        self.web_check = None
+        self.sources = {}
         self.current_agent = None
         self.subagent_cb = None
         self.allow_subagent = True
@@ -104,23 +108,52 @@ class ToolBelt:
             "merge_capabilities",
             "list_capabilities",
         ]
+        if os.getenv("SERVICE") == "agent":
+            from .services.client import SYSTEM_TOOLS
+
+            moved = set(" ".join(SYSTEM_TOOLS.values()).split())
+            base = [name for name in base if name not in moved]
         base.extend(t["name"] for t in mcp_tools if t["name"].startswith("mcp."))
         agent = self.current_agent
+        if agent and agent.id == "explore":
+            return [n for n in ("web_search", "web_extract")
+                    if self.web_enabled and agent.effect(n) != "deny"]
+        base = [n for n in base if n not in {"web_search", "web_extract"}]
         if agent and agent.tools:
             allowed = set(agent.tools)
             if agent.skills:
                 allowed.add("skill")
+            allowed.update(
+                name
+                for name in base
+                if name.startswith("mcp.system.") and name.split(".")[-1] in agent.tools
+            )
             if agent.mcp:
-                allowed.update(name for name in base if name.startswith("mcp."))
+                allowed.update(
+                    name
+                    for name in base
+                    if name.startswith("mcp.") and not name.startswith("mcp.system.")
+                )
             if self.allow_subagent and agent.mode in {"primary", "all"}:
                 allowed.add("subagent")
                 allowed.add("list_agents")
             base = [name for name in base if name in allowed]
-        elif not self.allow_subagent:
+        if not self.allow_subagent:
             base = [name for name in base if name != "subagent"]
-        if not self.web_enabled:
-            base = [name for name in base if name not in {"web_search", "web_extract"}]
-        return base
+        return [n for n in base if not agent or n == "subagent" or agent.effect(n) != "deny"]
+
+    def effect(self, name, args):
+        if not self.current_agent:
+            return "allow"
+        if name == "subagent":
+            resource = args.get("agent") or args.get("id") or "*"
+        elif name == "bash":
+            resource = args.get("command", "*")
+        elif name.endswith("_memory") or name == "send_file":
+            resource = args.get("path", "*")
+        else:
+            resource = args.get("id", "*")
+        return self.current_agent.effect(name, str(resource))
 
     def needs_hitl(self, name: str, args: dict[str, Any]) -> str | None:
         if name == "add_agent" and str(args.get("scope") or "personal") == "family":
@@ -129,18 +162,22 @@ class ToolBelt:
             return "mcp"
         if name == "bash" and self.bash.is_mutating(str(args.get("command") or "")):
             return "bash"
+        if name != "subagent" and self.effect(name, args) == "ask":
+            return "permission"
         return None
 
     def approver_for(self, member_id: str, name: str) -> str:
         if name.startswith("mcp."):
             owner = name.split(".")[1]
-            if owner not in {member_id, "family"}:
+            if owner not in {member_id, "family", "system"}:
                 return owner
         return member_id
 
     def call(self, member_id: str, name: str, args: dict[str, Any], mcp_tools: list[dict]) -> str:
-        if name not in self.names(mcp_tools):
+        if name not in self.names(mcp_tools) or (name != "subagent" and self.effect(name, args) == "deny"):
             raise ToolError(f"Инструмент {name} недоступен этому агенту")
+        if name in {"web_search","web_extract"} and self.web_check and not self.web_check():
+            raise ToolError("Поиск выключен")
         handler = getattr(self, f"tool_{name}", None)
         if handler:
             result = handler(member_id, args)
@@ -148,6 +185,11 @@ class ToolBelt:
             result = run_async(self.mcp.call(name, args))
         else:
             raise ToolError(f"Неизвестный инструмент: {name}")
+        if name in {"web_search", "web_extract"} and isinstance(result, dict):
+            for item in result.get("data", {}).get("web", []) or result.get("results", []):
+                url = str(item.get("url") or "")
+                if not item.get("error") and url.startswith(("https://", "http://")):
+                    self.sources[url[:1024]] = str(item.get("title") or "")[:160]
         text = result if isinstance(result, str) else json.dumps(result, ensure_ascii=False, indent=2)
         limit = self.settings.tool_output_max_bytes
         if len(text.encode("utf-8")) > limit:
@@ -155,13 +197,18 @@ class ToolBelt:
         return text
 
     def tool_web_search(self, member_id: str, args: dict) -> dict:
-        return self.web.search(str(args.get("query") or ""), args.get("limit") or 5)
+        query = str(args.get("query") or "")
+        if not public_query(query):
+            raise ToolError("Для поиска нужен короткий публичный запрос")
+        return self.web.search(query, args.get("limit") or 5)
 
     def tool_web_extract(self, member_id: str, args: dict) -> dict:
         urls = args.get("urls") or []
         if isinstance(urls, str):
             urls = [urls]
-        return self.web.extract(urls, args.get("char_limit"))
+        if not isinstance(urls, list) or not all(isinstance(url, str) and public_query(url) for url in urls):
+            raise ToolError("Проверьте адреса страниц")
+        return self.web.extract(urls, args.get("char_limit"), store=False)
 
     def tool_search_memory(self, member_id: str, args: dict) -> list[dict]:
         return self.memory.search(member_id, str(args.get("query") or ""), self.settings.memory_hits)
@@ -275,13 +322,13 @@ class ToolBelt:
         member = self.identity.family.by_id(member_id)
         member.morning_digest_time = str(args["time"])
         member.morning_digest_enabled = True
-        self.identity.save()
+        self.identity.save_member(member)
         return f"сводка в {member.morning_digest_time}"
 
     def tool_disable_morning_digest(self, member_id: str, args: dict) -> str:
         member = self.identity.family.by_id(member_id)
         member.morning_digest_enabled = False
-        self.identity.save()
+        self.identity.save_member(member)
         return "утренняя сводка выключена"
 
     def _resolve_member(self, value: str) -> str:
@@ -405,10 +452,15 @@ class ToolBelt:
     def tool_add_agent(self, member_id: str, args: dict) -> str:
         from family_agent.agents import AgentSpec, save_agent
 
-        agent_id = str(args["id"])
+        agent_id = str(args["id"] or "")
+        if agent_id == "family":
+            raise ValueError("Используйте имя general")
         scope = str(args.get("scope") or "personal")
         spec = AgentSpec(
             id=agent_id,
+            model=str(args.get("model") or ""),
+            steps=int(args.get("steps") or 8),
+            permissions=args.get("permissions") or [],
             description=str(args.get("description") or agent_id),
             mode=str(args.get("mode") or "primary"),
             system=str(args.get("system") or args.get("description") or ""),
@@ -435,6 +487,9 @@ class ToolBelt:
         if current.owner not in {member_id, "family"}:
             raise ToolError("Чужой агент нельзя менять")
         scope = str(args.get("scope") or ("family" if current.owner == "family" else "personal"))
+        for key in ("model", "steps", "permissions"):
+            if key in args:
+                setattr(current, key, args[key])
         current.description = str(args.get("description") or current.description)
         current.mode = str(args.get("mode") or current.mode)
         current.system = str(args.get("system") if args.get("system") is not None else current.system)
@@ -451,9 +506,8 @@ class ToolBelt:
             if scope == "family"
             else self.settings.users_dir / member_id / "agents"
         )
-        path = save_agent(folder, current)
-        if current.path and Path(current.path) != path and Path(current.path).exists():
-            Path(current.path).unlink()
+        save_agent(folder, current)
+
         return f"агент {agent_id} обновлён"
 
     def tool_subagent(self, member_id: str, args: dict) -> str:
@@ -461,6 +515,12 @@ class ToolBelt:
             raise ToolError("Субагенты здесь недоступны")
         agent_id = str(args.get("agent") or args.get("id") or "")
         prompt = str(args.get("prompt") or args.get("text") or "")
-        if not agent_id or not prompt:
+        if not args.get("tasks") and (not agent_id or not prompt):
             raise ToolError("Нужны agent и prompt")
-        return self.subagent_cb(member_id, agent_id, prompt)
+        tasks = args.get("tasks") or [{**args, "agent": agent_id, "prompt": prompt}]
+        if args.get("background") is True:
+            if len(self.background) >= self.settings.max_parallel:
+                raise ToolError("Достигнут лимит фоновых поручений")
+            self.background.append(self.executor.submit(self.subagent_cb, member_id, tasks))
+            return "Поручение запущено. Продолжай независимую работу. Отчёт поступит до итогового ответа."
+        return self.subagent_cb(member_id, tasks)

@@ -175,6 +175,8 @@ def test_toolbelt_exposes_web_tools(home):
         shares,
         McpHub(),
     )
+    assert "web_search" not in tools.names([])
+    tools.current_agent = tools.capabilities.resolve_agent("papa", "explore")
     names = tools.names([])
     assert "web_search" in names
     assert "web_extract" in names

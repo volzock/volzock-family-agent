@@ -124,6 +124,8 @@ def test_web_search_toggle_hides_web_tools(home):
     assert "web_search" not in names
     assert "list_tasks" in names
     tools.web_enabled = True
+    assert "web_search" not in tools.names([])
+    tools.current_agent = capabilities.resolve_agent("papa", "explore")
     assert "web_search" in tools.names([])
 
 
@@ -147,7 +149,7 @@ def test_update_agent_rewrites_markdown(home):
 def test_agent_command_lists_and_selects(home):
     runtime = AgentRuntime(home, model=ScriptedChat(["Thought: ок\nFinal Answer: ок"]))
     listing = runtime.reply("papa", "/agents", auto_approve=True)
-    assert "family" in listing.text
+    assert "general" in listing.text
     switched = runtime.reply("papa", "/agent planner", auto_approve=True)
     assert "planner" in switched.text
     assert runtime.sessions.selected_agent("papa") == "planner"

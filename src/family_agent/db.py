@@ -1,10 +1,15 @@
 from __future__ import annotations
 
+import os
 import sqlite3
 from pathlib import Path
 
 
 def connect(path: Path) -> sqlite3.Connection:
+    if os.getenv("SERVICE") == "agent":
+        from family_agent.services.storage import StateDatabase
+
+        return StateDatabase()
     path.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(path, check_same_thread=False)
     conn.row_factory = sqlite3.Row
@@ -14,6 +19,8 @@ def connect(path: Path) -> sqlite3.Connection:
 
 
 def init_state(conn: sqlite3.Connection) -> None:
+    if not isinstance(conn, sqlite3.Connection):
+        return
     conn.executescript(
         """
         CREATE TABLE IF NOT EXISTS chats (
@@ -83,6 +90,9 @@ def init_state(conn: sqlite3.Connection) -> None:
         """
     )
     conn.commit()
+    from .runs import SCHEMA
+    conn.execute(SCHEMA)
+    conn.execute("CREATE INDEX IF NOT EXISTS agent_runs_chat ON agent_runs(member_id, chat_id, started)")
     migrate_state(conn)
 
 
@@ -132,6 +142,8 @@ def migrate_state(conn: sqlite3.Connection) -> None:
 
 
 def init_index(conn: sqlite3.Connection) -> None:
+    if not isinstance(conn, sqlite3.Connection):
+        return
     conn.executescript(
         """
         CREATE VIRTUAL TABLE IF NOT EXISTS memory_fts USING fts5(

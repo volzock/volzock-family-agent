@@ -7,6 +7,7 @@ RUN apt-get update \
 WORKDIR /app
 COPY pyproject.toml README.md ./
 COPY src ./src
+COPY infrastructure/migrations ./infrastructure/migrations
 RUN pip install --no-cache-dir .
 
 RUN useradd --create-home --uid 10001 agent

@@ -11,3 +11,10 @@ data/state.sqlite
 web/node_modules/
 web/dist/
 .DS_Store
+
+.env.services
+.ruff_cache/
+
+.backups/
+
+data/users/*/extensions/

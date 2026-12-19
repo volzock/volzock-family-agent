@@ -1,6 +1,9 @@
+import Extensions from "./Extensions";
+import { Admin, ProfileEditor } from "./Accounts";
 import { useEffect, useState, useRef } from "react";
 import { api } from "./api.js";
 import TaskBoard from "./TaskBoard.jsx";
+import Lists from "./Lists";
 import CalendarView from "./CalendarView.jsx";
 import PersonAvatar from "./PersonAvatar.jsx";
 
@@ -27,6 +30,9 @@ const EMPTY_DRAFT = {
   mcp: [],
   tools: [],
   color: "#2f5d50",
+  steps: 8,
+  model: "",
+  permissions: "[]",
 };
 
 function canEdit(agent, me) {
@@ -35,11 +41,13 @@ function canEdit(agent, me) {
 
 export default function App() {
   const [members, setMembers] = useState([]);
+  const [editing, setEditing] = useState(false);
   const [me, setMe] = useState(null);
   const [memberId, setMemberId] = useState("");
   const [pin, setPin] = useState("");
   const [error, setError] = useState("");
   const [messages, setMessages] = useState([]);
+  const [runs, setRuns] = useState([]);
   const [chats, setChats] = useState([]);
   const [chatId, setChatId] = useState("");
   const [text, setText] = useState("");
@@ -73,9 +81,13 @@ export default function App() {
         !(e.metaKey || e.ctrlKey)
       )
         return;
-      const target = ["today", "chat", "tasks", "calendar"][
-        Number(e.code.replace("Digit", "")) - 1
-      ];
+      const target = [
+        "today",
+        "chat",
+        "tasks",
+        "calendar",
+        ...(me.services ? ["lists"] : []),
+      ][Number(e.code.replace("Digit", "")) - 1];
       if (e.shiftKey && target) {
         e.preventDefault();
         go(target);
@@ -149,12 +161,15 @@ export default function App() {
 
   useEffect(() => {
     if (!me) return undefined;
+    api.members().then(setMembers);
     refreshAll();
     const timer = setInterval(() => {
       api
         .hitl()
         .then(setHitl)
-        .catch(() => {});
+        .catch((e) => {
+          if (e.status === 401) location.reload();
+        });
       api
         .calendarRequests()
         .then(setCalendarRequests)
@@ -163,7 +178,7 @@ export default function App() {
     return () => clearInterval(timer);
   }, [me, mine]);
 
-  async function refreshAll(nextChatId = chatId, nextAgentId = agentId) {
+  async function refreshAll(nextChatId = chatId) {
     const version = ++request.current;
     const [agentPack, taskList, epicList, pending, requests] =
       await Promise.all([
@@ -173,23 +188,31 @@ export default function App() {
         api.hitl(),
         api.calendarRequests(),
       ]);
-    const selected = nextAgentId || agentPack.selected || "family";
-    const chatList = await api.chats(selected);
+    const chatList = await api.chats();
     if (version !== request.current) return;
-    setAgents(agentPack.agents || []);
-    setAgentId(selected);
-    setCatalog({
-      skills: agentPack.skills || [],
-      mcp: agentPack.mcp || [],
-      tools: agentPack.tools || [],
-    });
     const activeId =
       nextChatId && chatList.some((chat) => chat.id === nextChatId)
         ? nextChatId
         : chatList[0]?.id || "";
     const activeChat = chatList.find((chat) => chat.id === activeId);
-    const history = activeId ? (await api.chatHistory(activeId)).messages : [];
+    const [transcript, nextRuns] = activeId
+      ? await Promise.all([api.chatHistory(activeId), api.runs(activeId)])
+      : [{ messages: [] }, []];
+    const history = transcript.messages;
     if (version !== request.current) return;
+    setAgents(agentPack.agents || []);
+    const selected = agentPack.agents.find(
+      (a) => a.primary && a.id === activeChat?.agent_id,
+    );
+    setAgentId(selected?.id || agentPack.default_agent);
+    setRuns(nextRuns);
+    setCatalog({
+      model: agentPack.model,
+      presets: agentPack.presets,
+      skills: agentPack.skills || [],
+      mcp: agentPack.mcp || [],
+      tools: agentPack.tools || [],
+    });
     setChats(chatList);
     setChatId(activeId);
     setMessages(history);
@@ -205,7 +228,8 @@ export default function App() {
     event.preventDefault();
     setError("");
     try {
-      const user = await api.login(memberId, pin);
+      await api.login(memberId, pin);
+      const user = await api.me();
       setMe(user);
       setPin("");
     } catch (err) {
@@ -213,13 +237,43 @@ export default function App() {
     }
   }
 
-  async function send(event) {
+  useEffect(() => {
+    if (!chatId || tab !== "chat" || !me) return;
+    let stopped = false;
+    const poll = async () => {
+      try {
+        const data = await api.runs(chatId);
+        if (stopped) return;
+        setRuns(data);
+        if (!busy && !data.some((r) => r.status === "running") && running)
+          await refreshAll(chatId);
+      } catch (e) {
+        if (!stopped) setError(e.message);
+      }
+    };
+    const running = runs.some((r) => r.status === "running");
+    if (!busy && !running) return;
+    const timer = setInterval(poll, 900);
+    return () => {
+      stopped = true;
+      clearInterval(timer);
+    };
+  }, [chatId, tab, busy, me, runs.some((r) => r.status === "running")]);
+
+  async function send(event, continuation) {
     event.preventDefault();
-    if (!text.trim() || busy) return;
+    const message = continuation?.message || text.trim();
+    if (!message || busy) return;
     setBusy(true);
     setError("");
     try {
-      const reply = await api.chat(text.trim(), chatId, agentId, webSearch);
+      const reply = await api.chat(
+        message,
+        chatId,
+        agentId,
+        webSearch,
+        continuation?.session,
+      );
       setText("");
       await refreshAll(reply.chat_id || chatId);
       attachFiles(reply);
@@ -262,10 +316,14 @@ export default function App() {
     setAgentMenu(false);
     setDraft({
       id: agent.id,
+      source: agent.source || "",
       description: agent.description || "",
       mode: agent.mode || "primary",
       system: agent.system || "",
-      scope: agent.owner === "family" ? "family" : "personal",
+      scope: "personal",
+      model: agent.model || "",
+      steps: agent.steps,
+      permissions: JSON.stringify(agent.permissions || [], null, 2),
       skills: agent.skills || [],
       mcp: agent.mcp || [],
       tools: agent.tools || [],
@@ -284,26 +342,30 @@ export default function App() {
     event.preventDefault();
     setError("");
     try {
+      const payload = {
+        ...draft,
+        source: undefined,
+        permissions: JSON.parse(draft.permissions || "[]"),
+      };
       if (editingId) {
-        await api.updateAgent(editingId, draft);
-        notify("Агент обновлён");
+        await api.updateAgent(editingId, payload);
       } else {
-        await api.addAgent(draft);
-        notify("Агент добавлен");
+        await api.addAgent(payload);
       }
+      await refreshAll();
       setAdding(false);
       setEditingId("");
       setDraft(EMPTY_DRAFT);
-      await refreshAll();
+      notify(editingId ? "Агент обновлён" : "Агент добавлен");
     } catch (err) {
       setError(String(err.message || err));
     }
   }
 
   async function chooseAgent(nextId) {
-    const selected = await api.selectAgent(nextId);
+    const selected = await api.selectAgent(nextId, chatId);
     setAgentMenu(false);
-    await refreshAll(selected.chat.id, nextId);
+    await refreshAll(selected.chat.id);
   }
 
   async function toggleWeb(next) {
@@ -369,7 +431,239 @@ export default function App() {
 
   return (
     <div className={collapsed ? "shell collapsed" : "shell"}>
+      {editing && (
+        <ProfileEditor
+          user={me}
+          personal
+          close={() => setEditing(false)}
+          saved={(user) => {
+            setMe(user);
+            setEditing(false);
+            notify("Профиль обновлён");
+          }}
+        />
+      )}
+      {adding ? (
+        <Panel
+          title={editingId ? "Настройки агента" : "Новый агент"}
+          close={() => setAdding(false)}
+        >
+          <form className="agent-form" onSubmit={saveAgent}>
+            {error && <p className="error">{error}</p>}
+            <input
+              placeholder="id латиницей"
+              value={draft.id}
+              disabled={Boolean(editingId)}
+              onChange={(e) => setDraft({ ...draft, id: e.target.value })}
+            />
+            <input
+              placeholder="Описание"
+              value={draft.description}
+              onChange={(e) =>
+                setDraft({ ...draft, description: e.target.value })
+              }
+            />
+            <select
+              aria-label="Режим"
+              disabled={["general", "explore"].includes(draft.id)}
+              value={draft.mode}
+              onChange={(e) => setDraft({ ...draft, mode: e.target.value })}
+            >
+              <option value="primary">основной</option>
+              <option value="subagent">субагент</option>
+              <option value="all">оба режима</option>
+            </select>
+            <select
+              aria-label="Доступ"
+              value={draft.scope}
+              onChange={(e) => setDraft({ ...draft, scope: e.target.value })}
+            >
+              <option value="personal">личный</option>
+              <option value="family">семейный</option>
+            </select>
+            <textarea
+              placeholder="Системная инструкция"
+              value={draft.system}
+              onChange={(e) => setDraft({ ...draft, system: e.target.value })}
+            />
+            <label>
+              Модель
+              <input
+                value={draft.model}
+                placeholder="Наследовать"
+                onChange={(e) => setDraft({ ...draft, model: e.target.value })}
+              />
+            </label>
+            <label>
+              Лимит шагов
+              <input
+                type="number"
+                min="1"
+                max="64"
+                required
+                value={draft.steps}
+                onChange={(e) => setDraft({ ...draft, steps: e.target.value })}
+              />
+            </label>
+            <label>
+              Цвет{" "}
+              <input
+                type="color"
+                value={draft.color}
+                onChange={(e) => setDraft({ ...draft, color: e.target.value })}
+              />
+            </label>
+            {editingId && (
+              <details>
+                <summary>Импорт Markdown и сброс настроек</summary>
+                <p>
+                  Вставьте Markdown с заголовком YAML. Примените его к форме и
+                  проверьте настройки перед сохранением.
+                </p>
+                <textarea
+                  rows={9}
+                  aria-label="Исходный Markdown"
+                  value={draft.source}
+                  onChange={(e) =>
+                    setDraft({ ...draft, source: e.target.value })
+                  }
+                />
+                <button
+                  type="button"
+                  onClick={async () => {
+                    try {
+                      const parsed = await api.previewAgent(
+                        editingId,
+                        draft.source,
+                      );
+                      startEdit({ ...parsed, source: draft.source });
+                      setError("");
+                    } catch (e) {
+                      setError(e.message);
+                    }
+                  }}
+                >
+                  Заполнить форму
+                </button>
+                {catalog.presets?.[editingId] && (
+                  <button
+                    type="button"
+                    onClick={() => startEdit(catalog.presets[editingId])}
+                  >
+                    Вернуть встроенные настройки
+                  </button>
+                )}
+              </details>
+            )}
+            <details>
+              <summary>Разрешения и делегирование</summary>
+              <p>
+                Последнее совпадение определяет доступ. Пример запрета запуска
+                планировщика
+              </p>
+              <code>
+                {'[{"action":"subagent","resource":"planner","effect":"deny"}]'}
+              </code>
+              <textarea
+                rows={7}
+                aria-label="Правила доступа"
+                value={draft.permissions}
+                onChange={(e) =>
+                  setDraft({ ...draft, permissions: e.target.value })
+                }
+              />
+            </details>
+            {draft.id === "explore" ? (
+              <p>
+                Изолированный поиск. Доступны только web_search и web_extract.
+                Память, файлы и другие агенты отключены.
+              </p>
+            ) : (
+              <>
+                <fieldset>
+                  <legend>Навыки</legend>
+                  {catalog.skills.map((skill) => (
+                    <label key={skill}>
+                      <input
+                        type="checkbox"
+                        checked={draft.skills.includes(skill)}
+                        onChange={(e) =>
+                          setDraft({
+                            ...draft,
+                            skills: e.target.checked
+                              ? [...draft.skills, skill]
+                              : draft.skills.filter((item) => item !== skill),
+                          })
+                        }
+                      />
+                      {skill}
+                    </label>
+                  ))}
+                </fieldset>
+                <fieldset>
+                  <legend>MCP</legend>
+                  {catalog.mcp.length === 0 ? <span>нет серверов</span> : null}
+                  {catalog.mcp.map((server) => (
+                    <label key={server}>
+                      <input
+                        type="checkbox"
+                        checked={draft.mcp.includes(server)}
+                        onChange={(e) =>
+                          setDraft({
+                            ...draft,
+                            mcp: e.target.checked
+                              ? [...draft.mcp, server]
+                              : draft.mcp.filter((item) => item !== server),
+                          })
+                        }
+                      />
+                      {server}
+                    </label>
+                  ))}
+                </fieldset>
+                <fieldset>
+                  <legend>Инструменты</legend>
+                  <span>Пустой список оставляет все инструменты агента.</span>
+                  {catalog.tools.map((tool) => (
+                    <label key={tool}>
+                      <input
+                        type="checkbox"
+                        checked={draft.tools.includes(tool)}
+                        onChange={(e) =>
+                          setDraft({
+                            ...draft,
+                            tools: e.target.checked
+                              ? [...draft.tools, tool]
+                              : draft.tools.filter((item) => item !== tool),
+                          })
+                        }
+                      />
+                      {tool}
+                    </label>
+                  ))}
+                </fieldset>
+              </>
+            )}
+            <div className="row">
+              <button className="primary" type="submit">
+                Сохранить агента
+              </button>
+              <button
+                type="button"
+                className="ghost"
+                onClick={() => {
+                  setAdding(false);
+                  setEditingId("");
+                }}
+              >
+                Отмена
+              </button>
+            </div>
+          </form>
+        </Panel>
+      ) : null}
       <Navigation
+        editProfile={() => setEditing(true)}
         {...{
           me,
           tab,
@@ -382,6 +676,15 @@ export default function App() {
           dark,
           history,
           setHistory,
+        }}
+        avatar={async (file) => {
+          try {
+            const result = await api.avatar(file);
+            setMe({ ...me, ...result });
+            notify("Аватар обновлён");
+          } catch (e) {
+            setError(e.message);
+          }
         }}
         toggle={() => setDark(!dark)}
         collapse={() => setCollapsed(!collapsed)}
@@ -417,10 +720,13 @@ export default function App() {
                 ? "Подтвердите изменение файлов"
                 : item.kind === "agent"
                   ? "Подтвердите добавление семейного агента"
-                  : "Подтвердите вызов MCP"}
+                  : item.kind === "permission"
+                    ? "Подтвердите действие"
+                    : "Подтвердите вызов MCP"}
             </p>
-            <p>
-              {item.payload?.command ||
+            <p style={{ whiteSpace: "pre-wrap" }}>
+              {item.payload?.preview ||
+                item.payload?.command ||
                 item.payload?.name ||
                 item.payload?.tool}
             </p>
@@ -470,7 +776,27 @@ export default function App() {
           </section>
         ))}
 
-        {!loaded ? (
+        {tab === "extensions" ? (
+          <Extensions
+            {...{
+              notify,
+              setCatalog,
+              agents,
+              me,
+              startEdit,
+              startAdd,
+              canEdit,
+              catalog,
+            }}
+          />
+        ) : tab === "admin" && me.is_admin ? (
+          <Admin
+            me={me}
+            setMe={setMe}
+            setMembers={setMembers}
+            notify={notify}
+          />
+        ) : !loaded ? (
           <div className="skeleton" />
         ) : tab === "today" ? (
           <Today
@@ -480,138 +806,9 @@ export default function App() {
           />
         ) : tab === "chat" ? (
           <section className="chat">
-            <Thread {...{ messages, busy, fill, notify, me }} />
-            {adding ? (
-              <Panel
-                title={editingId ? "Настройки агента" : "Новый агент"}
-                close={() => setAdding(false)}
-              >
-                <form className="agent-form" onSubmit={saveAgent}>
-                  {error && <p className="error">{error}</p>}
-                  <input
-                    placeholder="id латиницей"
-                    value={draft.id}
-                    disabled={Boolean(editingId)}
-                    onChange={(e) => setDraft({ ...draft, id: e.target.value })}
-                  />
-                  <input
-                    placeholder="Описание"
-                    value={draft.description}
-                    onChange={(e) =>
-                      setDraft({ ...draft, description: e.target.value })
-                    }
-                  />
-                  <select
-                    aria-label="Режим"
-                    value={draft.mode}
-                    onChange={(e) =>
-                      setDraft({ ...draft, mode: e.target.value })
-                    }
-                  >
-                    <option value="primary">основной</option>
-                    <option value="subagent">субагент</option>
-                    <option value="all">оба режима</option>
-                  </select>
-                  <select
-                    aria-label="Доступ"
-                    disabled={Boolean(editingId)}
-                    value={draft.scope}
-                    onChange={(e) =>
-                      setDraft({ ...draft, scope: e.target.value })
-                    }
-                  >
-                    <option value="personal">личный</option>
-                    <option value="family">семейный</option>
-                  </select>
-                  <textarea
-                    placeholder="Системная инструкция"
-                    value={draft.system}
-                    onChange={(e) =>
-                      setDraft({ ...draft, system: e.target.value })
-                    }
-                  />
-                  <fieldset>
-                    <legend>Навыки</legend>
-                    {catalog.skills.map((skill) => (
-                      <label key={skill}>
-                        <input
-                          type="checkbox"
-                          checked={draft.skills.includes(skill)}
-                          onChange={(e) =>
-                            setDraft({
-                              ...draft,
-                              skills: e.target.checked
-                                ? [...draft.skills, skill]
-                                : draft.skills.filter((item) => item !== skill),
-                            })
-                          }
-                        />
-                        {skill}
-                      </label>
-                    ))}
-                  </fieldset>
-                  <fieldset>
-                    <legend>MCP</legend>
-                    {catalog.mcp.length === 0 ? (
-                      <span>нет серверов</span>
-                    ) : null}
-                    {catalog.mcp.map((server) => (
-                      <label key={server}>
-                        <input
-                          type="checkbox"
-                          checked={draft.mcp.includes(server)}
-                          onChange={(e) =>
-                            setDraft({
-                              ...draft,
-                              mcp: e.target.checked
-                                ? [...draft.mcp, server]
-                                : draft.mcp.filter((item) => item !== server),
-                            })
-                          }
-                        />
-                        {server}
-                      </label>
-                    ))}
-                  </fieldset>
-                  <fieldset>
-                    <legend>Инструменты</legend>
-                    <span>Пустой список оставляет все инструменты агента.</span>
-                    {catalog.tools.map((tool) => (
-                      <label key={tool}>
-                        <input
-                          type="checkbox"
-                          checked={draft.tools.includes(tool)}
-                          onChange={(e) =>
-                            setDraft({
-                              ...draft,
-                              tools: e.target.checked
-                                ? [...draft.tools, tool]
-                                : draft.tools.filter((item) => item !== tool),
-                            })
-                          }
-                        />
-                        {tool}
-                      </label>
-                    ))}
-                  </fieldset>
-                  <div className="row">
-                    <button className="primary" type="submit">
-                      Сохранить агента
-                    </button>
-                    <button
-                      type="button"
-                      className="ghost"
-                      onClick={() => {
-                        setAdding(false);
-                        setEditingId("");
-                      }}
-                    >
-                      Отмена
-                    </button>
-                  </div>
-                </form>
-              </Panel>
-            ) : null}
+            <Thread
+              {...{ messages, busy, fill, notify, me, runs, send, chatId }}
+            />
             <form onSubmit={send} className="composer">
               <textarea
                 ref={input}
@@ -682,7 +879,7 @@ export default function App() {
                     ))}
                     {subagents.filter((agent) => agent.mode === "subagent")
                       .length ? (
-                      <p className="agent-subhead">Субагентов вызывает агент</p>
+                      <p className="agent-subhead">Поручить через @</p>
                     ) : null}
                     {subagents
                       .filter((agent) => agent.mode === "subagent")
@@ -691,10 +888,24 @@ export default function App() {
                           key={`sub-${agent.id}`}
                           className="agent-card muted"
                         >
-                          <span>
-                            <strong>{agent.id}</strong>
-                            <em>{agent.description}</em>
-                          </span>
+                          <button
+                            type="button"
+                            className="agent-pick"
+                            disabled={!webSearch && agent.id === "explore"}
+                            onClick={() => {
+                              setAgentMenu(false);
+                              fill("@" + agent.id + " " + text);
+                            }}
+                          >
+                            <span>
+                              <strong>@{agent.id}</strong>
+                              <em>
+                                {!webSearch && agent.id === "explore"
+                                  ? "Поиск выключен"
+                                  : agent.description}
+                              </em>
+                            </span>
+                          </button>
                           {canEdit(agent, me) ? (
                             <button
                               type="button"
@@ -709,6 +920,13 @@ export default function App() {
                       ))}
                     <button type="button" className="ghost" onClick={startAdd}>
                       Добавить агента
+                    </button>
+                    <button
+                      type="button"
+                      className="ghost"
+                      onClick={() => go("extensions")}
+                    >
+                      Агенты и инструменты
                     </button>
                   </div>
                 ) : null}
@@ -742,6 +960,8 @@ export default function App() {
               </button>
             </form>
           </section>
+        ) : tab === "lists" ? (
+          <Lists me={me} notify={notify} />
         ) : tab === "tasks" ? (
           <TaskBoard
             notify={notify}

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 from family_agent.calendar_acl import CalendarAcl
@@ -31,12 +32,25 @@ class MemoryStore:
     def resolve(self, rel_path: str) -> Path:
         clean = rel_path.lstrip("/").replace("\\", "/")
         path = (self.root / clean).resolve()
-        if not str(path).startswith(str(self.root.resolve())):
+        if not path.is_relative_to(self.root.resolve()):
             raise PermissionError("Путь вне памяти")
         return path
 
     def classify(self, rel_path: str) -> tuple[str, str | None]:
-        rel_path = rel_path.lstrip("/")
+        rel_path = self.rel(self.resolve(rel_path))
+        if os.getenv("SERVICE") == "agent" and (
+            rel_path == "family/shopping.md"
+            or (
+                Path(rel_path).name in {"tasks.md", "calendar.md", "epics.md"}
+                and (
+                    (rel_path.startswith("family/") and rel_path.count("/") == 1)
+                    or (rel_path.startswith("people/") and rel_path.count("/") == 2)
+                )
+            )
+        ):
+            raise PermissionError("Используйте системный MCP")
+        if rel_path.startswith("files/"):
+            raise PermissionError("Используйте файловые инструменты")
         if rel_path.startswith("family/"):
             return "family", None
         parts = rel_path.split("/")
@@ -83,10 +97,13 @@ class MemoryStore:
         self.write(member_id, rel_path, joined)
 
     def search(self, member_id: str, query: str, limit: int) -> list[dict]:
-        hits = self.index.search(query, limit=limit * 3)
+        hits = self.index.search(query, limit=limit * 3, member_id=member_id)
         visible = []
         for hit in hits:
-            if self.can_read(member_id, hit["path"]):
+            if hit["path"].startswith("files/"):
+                if hit["visibility"] == "family" or hit["owner"] == member_id:
+                    visible.append(hit)
+            elif self.can_read(member_id, hit["path"]):
                 visible.append(hit)
             if len(visible) >= limit:
                 break

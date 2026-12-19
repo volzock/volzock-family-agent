@@ -1,0 +1,13 @@
+groups:
+  - name: family
+    rules:
+      - alert: DeliveryFailed
+        expr: family_outbox{state="failed"} > 0
+        for: 1m
+        annotations:
+          summary: Исчерпаны попытки доставки
+      - alert: RegistrationStalled
+        expr: family_registrations{state="pending"} > 0
+        for: 10m
+        annotations:
+          summary: Не завершена подготовка профиля

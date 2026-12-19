@@ -1,0 +1,28 @@
+receivers:
+  otlp:
+    protocols:
+      http:
+        endpoint: 0.0.0.0:4318
+processors:
+  batch: {}
+  filter/warnings:
+    logs:
+      log_record:
+        - 'severity_number < SEVERITY_NUMBER_WARN'
+exporters:
+  otlp/traces:
+    endpoint: prepper:21890
+    tls: {insecure: true}
+  otlp/logs:
+    endpoint: prepper:21892
+    tls: {insecure: true}
+  otlphttp/loki:
+    endpoint: http://loki:3100/otlp
+  prometheus:
+    endpoint: 0.0.0.0:8889
+service:
+  pipelines:
+    traces: {receivers: [otlp], processors: [batch], exporters: [otlp/traces]}
+    metrics: {receivers: [otlp], exporters: [prometheus]}
+    logs/loki: {receivers: [otlp], processors: [batch], exporters: [otlphttp/loki]}
+    logs/search: {receivers: [otlp], processors: [filter/warnings, batch], exporters: [otlp/logs]}

@@ -50,6 +50,9 @@ class Settings:
     web_extract_backend: str
     web_cache_ttl_sec: int
     web_extract_char_limit: int
+    max_parallel: int = 4
+    max_depth: int = 2
+    turn_steps: int = 48
 
     @property
     def max_upload_bytes(self) -> int:
@@ -68,9 +71,13 @@ def load_settings(root: Path | None = None) -> Settings:
     context = raw.get("context") or {}
     server = raw.get("server") or {}
     web = raw.get("web") or {}
+    delegation = raw.get("delegation") or {}
     data_dir = _resolve(root, paths.get("data", "./data"))
     return Settings(
         root=root,
+        max_parallel=max(1, min(8, int(delegation.get("max_parallel", 4)))),
+        max_depth=max(0, min(4, int(delegation.get("max_depth", 2)))),
+        turn_steps=max(1, min(256, int(delegation.get("turn_steps", 48)))) ,
         timezone=raw.get("timezone", "Europe/Moscow"),
         data_dir=data_dir,
         memory_dir=_resolve(root, paths.get("memory", "./data/memory")),

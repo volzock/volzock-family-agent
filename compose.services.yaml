@@ -1,0 +1,182 @@
+name: family-services
+x-backend: &backend
+  image: family-services:local
+  pull_policy: never
+  command: [python, -m, family_agent.services]
+  restart: unless-stopped
+  depends_on:
+    migrate: {condition: service_completed_successfully}
+x-env: &env
+  INTERNAL_SECRET: ${INTERNAL_SECRET:?run infrastructure/init_env.py}
+  TZ: ${TZ:-Europe/Moscow}
+  OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: family
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?}
+    volumes: [pg:/var/lib/postgresql/data]
+    healthcheck:
+      test: [CMD-SHELL, pg_isready -U postgres -d family]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+  migrate:
+    <<: *backend
+    build: .
+    pull_policy: build
+    command: [python, -m, family_agent.services.migrate]
+    restart: "no"
+    depends_on:
+      postgres: {condition: service_healthy}
+    volumes:
+      - ./data:/app/data:ro
+      - ./run.yaml:/app/run.yaml:ro
+    environment:
+      ADMIN_URL: postgresql://postgres:${POSTGRES_PASSWORD}@postgres/family
+      AGENT_PASSWORD: ${AGENT_PASSWORD:?}
+      IDENTITY_PASSWORD: ${IDENTITY_PASSWORD:?}
+      PLANNER_PASSWORD: ${PLANNER_PASSWORD:?}
+      NOTIFICATIONS_PASSWORD: ${NOTIFICATIONS_PASSWORD:?}
+      LISTS_PASSWORD: ${LISTS_PASSWORD:?}
+      SHOPPING_OWNER: ${SHOPPING_OWNER:-}
+      IMPORT_LEGACY: ${IMPORT_LEGACY:-0}
+  minio:
+    build: ./infrastructure/minio
+    command: server /objects
+    volumes: [objects:/objects]
+    environment:
+      MINIO_ROOT_USER: family-storage
+      MINIO_ROOT_PASSWORD: ${S3_PASSWORD:?}
+  identity:
+    <<: *backend
+    environment:
+      <<: *env
+      SERVICE: identity
+      DATABASE_URL: postgresql://identity:${IDENTITY_PASSWORD}@postgres/family
+      S3_ENDPOINT: http://minio:9000
+      S3_USER: family-storage
+      S3_PASSWORD: ${S3_PASSWORD}
+    healthcheck:
+      test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
+      interval: 4s
+      timeout: 3s
+      retries: 15
+  planner:
+    <<: *backend
+    environment:
+      <<: *env
+      SERVICE: planner
+      DATABASE_URL: postgresql://planner:${PLANNER_PASSWORD}@postgres/family
+  lists:
+    <<: *backend
+    environment:
+      <<: *env
+      SERVICE: lists
+      DATABASE_URL: postgresql://lists:${LISTS_PASSWORD}@postgres/family
+  notifications:
+    <<: *backend
+    environment:
+      <<: *env
+      SERVICE: notifications
+      DATABASE_URL: postgresql://notifications:${NOTIFICATIONS_PASSWORD}@postgres/family
+  agent:
+    <<: *backend
+    depends_on:
+      identity: {condition: service_healthy}
+    volumes:
+      - ./run.yaml:/app/run.yaml:ro
+      - ./data:/app/data
+    env_file: .env
+    environment:
+      <<: *env
+      SERVICE: agent
+      SESSION_SECRET: ${SESSION_SECRET:?}
+      DATABASE_URL: postgresql://agent:${AGENT_PASSWORD}@postgres/family
+      TELEGRAM_BOT_TOKEN: ""
+  gateway:
+    <<: *backend
+    depends_on:
+      agent: {condition: service_started}
+      planner: {condition: service_started}
+      lists: {condition: service_started}
+      notifications: {condition: service_started}
+    networks:
+      default:
+        aliases: [server]
+    environment:
+      <<: *env
+      SERVICE: gateway
+      SESSION_SECRET: ${SESSION_SECRET}
+  telegram:
+    <<: *backend
+    depends_on: [gateway]
+    environment:
+      <<: *env
+      SERVICE: telegram
+      SESSION_SECRET: ${SESSION_SECRET}
+      TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
+  web:
+    build: ./web
+    ports: ["127.0.0.1:8080:80"]
+    depends_on: [gateway]
+  collector:
+    profiles: [observability]
+    image: otel/opentelemetry-collector-contrib:0.132.0
+    volumes: [./infrastructure/observability/collector.yaml:/etc/otelcol-contrib/config.yaml:ro]
+  opensearch:
+    profiles: [observability]
+    image: opensearchproject/opensearch:3.6.0
+    environment:
+      discovery.type: single-node
+      DISABLE_SECURITY_PLUGIN: "true"
+      DISABLE_INSTALL_DEMO_CONFIG: "true"
+      OPENSEARCH_JAVA_OPTS: -Xms512m -Xmx512m
+    volumes: [search:/usr/share/opensearch/data]
+  dashboards:
+    profiles: [observability]
+    image: opensearchproject/opensearch-dashboards:3.6.0
+    environment:
+      OPENSEARCH_HOSTS: '["http://opensearch:9200"]'
+      DISABLE_SECURITY_DASHBOARDS_PLUGIN: "true"
+    ports: ["127.0.0.1:5601:5601"]
+    depends_on: [opensearch]
+  prepper:
+    profiles: [observability]
+    image: opensearchproject/data-prepper:2.12.2
+    volumes: [./infrastructure/observability/pipelines.yaml:/usr/share/data-prepper/pipelines/pipelines.yaml:ro]
+    depends_on: [opensearch]
+  prometheus:
+    profiles: [observability]
+    image: prom/prometheus:v3.5.0
+    command: [--config.file=/etc/prometheus/prometheus.yml, --storage.tsdb.retention.time=30d]
+    volumes:
+      - ./infrastructure/observability/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./infrastructure/observability/alerts.yml:/etc/prometheus/alerts.yml:ro
+      - metrics:/prometheus
+  loki:
+    profiles: [observability]
+    image: grafana/loki:3.5.3
+    command: [-config.file=/etc/loki/family.yaml]
+    volumes:
+      - logs:/tmp/loki
+      - ./infrastructure/observability/loki.yaml:/etc/loki/family.yaml:ro
+  grafana:
+    profiles: [observability]
+    image: grafana/grafana:12.1.0
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_PASSWORD:?}
+      GF_PLUGINS_PREINSTALL_SYNC: grafana-opensearch-datasource@2.34.9
+    ports: ["127.0.0.1:3000:3000"]
+    volumes:
+      - ./infrastructure/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./infrastructure/grafana/dashboards:/etc/grafana/dashboards:ro
+      - grafana:/var/lib/grafana
+volumes:
+  pg:
+  objects:
+  search:
+  logs:
+  metrics:
+  grafana:

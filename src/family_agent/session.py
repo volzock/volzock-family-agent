@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 from uuid import uuid4
 
 from family_agent.config import Settings
@@ -12,11 +13,11 @@ class SessionStore:
         self.conn = connect(settings.state_path)
         init_state(self.conn)
 
-    def create_chat(self, member_id: str, title: str = "Новый чат", agent_id: str = "family") -> dict:
+    def create_chat(self, member_id: str, title: str = "Новый чат", agent_id: str = "general") -> dict:
         chat_id = f"cht-{uuid4().hex[:10]}"
         self.conn.execute(
             "INSERT INTO chats(id, member_id, title, agent_id) VALUES (?, ?, ?, ?)",
-            (chat_id, member_id, title, agent_id or "family"),
+            (chat_id, member_id, title, agent_id or "general"),
         )
         self.conn.commit()
         return self.get_chat(member_id, chat_id)
@@ -42,7 +43,20 @@ class SessionStore:
                 """,
                 (member_id,),
             ).fetchall()
-        return [dict(row) for row in rows]
+        return [self.normalize(row) for row in rows]
+
+    @staticmethod
+    def normalize(row):
+        chat = dict(row)
+        if chat["agent_id"] == "family":
+            chat["agent_id"] = "general"
+        return chat
+
+    def switch(self, member_id, chat_id, agent_id):
+        self.get_chat(member_id, chat_id)
+        self.conn.execute("UPDATE chats SET agent_id=? WHERE id=? AND member_id=?", (agent_id, chat_id, member_id))
+        self.select_agent(member_id, agent_id)
+        return self.get_chat(member_id, chat_id)
 
     def get_chat(self, member_id: str, chat_id: str) -> dict:
         row = self.conn.execute(
@@ -51,7 +65,7 @@ class SessionStore:
         ).fetchone()
         if not row or row["member_id"] != member_id:
             raise KeyError("Чат не найден")
-        return dict(row)
+        return self.normalize(row)
 
     def ensure_chat(self, member_id: str, chat_id: str | None = None) -> str:
         if chat_id:
@@ -74,7 +88,7 @@ class SessionStore:
             "SELECT agent_id FROM member_agents WHERE member_id = ?",
             (member_id,),
         ).fetchone()
-        return row["agent_id"] if row else "family"
+        return row["agent_id"] if row and row["agent_id"] != "family" else "general"
 
     def select_agent(self, member_id: str, agent_id: str) -> str:
         self.conn.execute(
@@ -113,17 +127,19 @@ class SessionStore:
                 (chat_id,),
             )
 
-    def add(self, member_id: str, role: str, content: str, chat_id: str | None = None) -> str:
+    def add(self, member_id: str, role: str, content: str, chat_id: str | None = None, *, run=None) -> str:
         chat_id = self.ensure_chat(member_id, chat_id)
-        self.conn.execute(
-            "INSERT INTO messages(member_id, chat_id, role, content) VALUES (?, ?, ?, ?)",
+        row = self.conn.execute(
+            "INSERT INTO messages(member_id, chat_id, role, content) VALUES (?, ?, ?, ?) RETURNING id",
             (member_id, chat_id, role, content),
-        )
+        ).fetchone()
         title = None
         if role == "user":
             title = content.strip().replace("\n", " ")[:48] or None
         self._touch_chat(chat_id, title)
         self.conn.commit()
+        if run:
+            run.store.execute("UPDATE agent_runs SET message_id=? WHERE turn_id=?", row["id"], run.id)
         return chat_id
 
     def history(self, member_id: str, limit: int, chat_id: str | None = None) -> list[dict[str, str]]:
@@ -201,6 +217,11 @@ class SessionStore:
         self.set_summary(member_id, summary, chat_id)
 
     def add_notice(self, member_id: str, kind: str, payload: str) -> None:
+        if os.getenv("SERVICE") == "agent":
+            import json
+            from .services.client import rpc
+
+            return rpc("notifications", "add_notice", member_id, kind=kind, payload=json.loads(payload))
         self.conn.execute(
             "INSERT INTO notices(member_id, kind, payload) VALUES (?, ?, ?)",
             (member_id, kind, payload),
@@ -208,6 +229,10 @@ class SessionStore:
         self.conn.commit()
 
     def pop_notices(self, member_id: str) -> list[dict]:
+        if os.getenv("SERVICE") == "agent":
+            from .services.client import rpc
+
+            return rpc("notifications", "pop_notices", member_id)
         rows = self.conn.execute(
             "SELECT id, kind, payload FROM notices WHERE member_id = ? AND consumed = 0 ORDER BY id",
             (member_id,),

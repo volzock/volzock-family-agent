@@ -17,9 +17,11 @@ async function request(path, options = {}) {
     } catch {
       /* Plain-text error */
     }
-    throw new Error(
+    const error = new Error(
       typeof detail === "string" ? detail : text || response.statusText,
     );
+    error.status = response.status;
+    throw error;
   }
   const type = response.headers.get("content-type") || "";
   if (type.includes("application/json")) {
@@ -28,7 +30,45 @@ async function request(path, options = {}) {
   return response;
 }
 
+const write = (path, method, body) =>
+  request(path, { method, body: JSON.stringify(body) });
 export const api = {
+  editProfile: (body) => write("/api/me", "PATCH", body),
+  accounts: () => request("/api/admin/users"),
+  saveAccount: (id, body) =>
+    id
+      ? write("/api/admin/users/" + encodeURIComponent(id), "PATCH", body)
+      : write("/api/admin/users", "POST", body),
+  setAccess: ({ id, active, revision }) =>
+    write("/api/admin/users/" + encodeURIComponent(id) + "/access", "PATCH", {
+      active: !active,
+      revision,
+    }),
+  deleteAccount: ({ id, revision }) =>
+    write(
+      "/api/admin/users/" + encodeURIComponent(id) + "?revision=" + revision,
+      "DELETE",
+    ),
+  avatar: (file) => {
+    const data = new FormData();
+    data.append("file", file);
+    return request("/api/me/avatar", { method: "POST", body: data });
+  },
+  notifications: () => request("/api/notifications"),
+  markRead: (id) => write(`/api/notifications/${id}/read`, "POST", {}),
+  lists: () => request("/api/lists"),
+  list: (id) => request(`/api/lists/${id}`),
+  createList: (title, scope) => write("/api/lists", "POST", { title, scope }),
+  renameList: ({ id, version }, title) =>
+    write(`/api/lists/${id}`, "PATCH", { version, title }),
+  deleteList: ({ id, version }) =>
+    write(`/api/lists/${id}?version=${version}`, "DELETE"),
+  addListItem: ({ id, version }, text) =>
+    write(`/api/lists/${id}/items`, "POST", { version, text }),
+  patchListItem: ({ id, version }, item, fields) =>
+    write(`/api/lists/${id}/items/${item}`, "PATCH", { version, ...fields }),
+  deleteListItem: ({ id, version }, item) =>
+    write(`/api/lists/${id}/items/${item}?version=${version}`, "DELETE"),
   logout: () => request("/api/logout", { method: "POST" }),
   members: () => request("/api/members"),
   login: (member_id, pin) =>
@@ -37,6 +77,12 @@ export const api = {
       body: JSON.stringify({ member_id, pin }),
     }),
   me: () => request("/api/me"),
+  extensions: () => request("/api/extensions"),
+  addExtension: (kind, body) => write("/api/extensions/" + kind, "POST", body),
+  removeExtension: (kind, id) =>
+    write("/api/extensions/" + kind + "/" + encodeURIComponent(id), "DELETE"),
+  previewAgent: (id, source) =>
+    write(`/api/agents/${encodeURIComponent(id)}/preview`, "POST", { source }),
   agents: () => request("/api/agents"),
   addAgent: (payload) =>
     request("/api/agents", { method: "POST", body: JSON.stringify(payload) }),
@@ -45,10 +91,10 @@ export const api = {
       method: "PATCH",
       body: JSON.stringify(payload),
     }),
-  selectAgent: (agent_id) =>
+  selectAgent: (agent_id, chat_id) =>
     request("/api/agents/select", {
       method: "POST",
-      body: JSON.stringify({ agent_id }),
+      body: JSON.stringify({ agent_id, chat_id }),
     }),
   chats: (agentId) =>
     request(
@@ -73,7 +119,10 @@ export const api = {
         ? `/api/history?chat_id=${encodeURIComponent(chatId)}`
         : "/api/history",
     ),
-  chat: (text, chatId, agentId, webSearch) =>
+  runs: (chat) => request(`/api/chats/${chat}/runs`),
+  control: (chat, id, prompt) =>
+    write(`/api/chats/${chat}/runs/${id}`, "POST", { prompt }),
+  chat: (text, chatId, agentId, webSearch, session_id) =>
     request("/api/chat", {
       method: "POST",
       body: JSON.stringify({
@@ -81,13 +130,18 @@ export const api = {
         chat_id: chatId,
         agent_id: agentId || null,
         web_search: webSearch,
+        session_id,
       }),
     }),
   upload: (file, chatId) => {
     const data = new FormData();
     data.append("file", file);
     if (chatId) data.append("chat_id", chatId);
-    return request("/api/upload", { method: "POST", body: data });
+    return request("/api/upload", {
+      method: "POST",
+      body: data,
+      headers: { "Idempotency-Key": crypto.randomUUID() },
+    });
   },
   hitl: () => request("/api/hitl"),
   resolveHitl: (id, approved) =>

@@ -1,0 +1,16 @@
+traces:
+  source:
+    otel_trace_source: {ssl: false, port: 21890}
+  processor:
+    - otel_traces: {}
+  sink:
+    - opensearch:
+        hosts: ["http://opensearch:9200"]
+        index_type: trace-analytics-raw
+logs:
+  source:
+    otel_logs_source: {ssl: false, port: 21892}
+  sink:
+    - opensearch:
+        hosts: ["http://opensearch:9200"]
+        index: "family-logs-%{yyyy.MM.dd}"

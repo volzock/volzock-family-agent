@@ -15,6 +15,10 @@ context:
   recent_turns: 12
   tool_output_max_bytes: 16000
   compaction_keep_turns: 8
+delegation:
+  max_parallel: 4
+  max_depth: 2
+  turn_steps: 48
 web:
   backend: ""
   search_backend: ""
