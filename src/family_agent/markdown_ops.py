@@ -100,6 +100,7 @@ class Task:
     note: str = ""
     scope: str = "family"
     epic: str = ""
+    subtasks: list[dict] = field(default_factory=list)
 
 
 TASK_HEADER = re.compile(r"^## \[([^\]]+)\]\s+(.+)$")
@@ -108,17 +109,28 @@ TASK_HEADER = re.compile(r"^## \[([^\]]+)\]\s+(.+)$")
 def parse_tasks(text: str) -> list[Task]:
     tasks: list[Task] = []
     current: Task | None = None
+    section = ""
     for raw in text.splitlines():
         line = raw.rstrip()
         header = TASK_HEADER.match(line)
         if header:
             if current:
                 tasks.append(current)
+            section = ""
             current = Task(id=header.group(1), title=header.group(2).strip())
             continue
         if current is None:
             continue
-        if line.startswith("status:"):
+        if section == "note" and raw.startswith("  "):
+            current.note += "\n" + raw[2:]
+            continue
+        if section == "subtasks" and CHECKBOX.match(line):
+            current.subtasks.extend(parse_checklist(line))
+            continue
+        section = ""
+        if line == "subtasks:":
+            section = "subtasks"
+        elif line.startswith("status:"):
             current.status = line.split(":", 1)[1].strip() or "todo"
         elif line.startswith("assignee:"):
             current.assignee = line.split(":", 1)[1].strip()
@@ -131,6 +143,7 @@ def parse_tasks(text: str) -> list[Task]:
         elif line.startswith("author:"):
             current.author = line.split(":", 1)[1].strip()
         elif line.startswith("note:"):
+            section = "note"
             current.note = line.split(":", 1)[1].strip()
         elif line.startswith("scope:"):
             current.scope = line.split(":", 1)[1].strip() or current.scope
@@ -151,9 +164,14 @@ def render_tasks(title: str, tasks: list[Task]) -> str:
         lines.append(f"start: {task.start}")
         lines.append(f"end: {task.end}")
         lines.append(f"author: {task.author}")
-        lines.append(f"note: {task.note}")
+        lines.append("note: " + "\n  ".join(task.note.splitlines()))
         lines.append(f"scope: {task.scope}")
         lines.append(f"epic: {task.epic}")
+        if task.subtasks:
+            lines.append("subtasks:")
+            for item in task.subtasks:
+                mark = "x" if item["done"] else " "
+                lines.append(f"- [{mark}] {item['text']}")
         lines.append("")
     return "\n".join(lines)
 

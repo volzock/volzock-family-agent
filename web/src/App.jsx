@@ -1,20 +1,21 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, useRef } from "react";
 import { api } from "./api.js";
 import TaskBoard from "./TaskBoard.jsx";
 import CalendarView from "./CalendarView.jsx";
 import PersonAvatar from "./PersonAvatar.jsx";
 
-function formatChatTime(value) {
-  if (!value) return "";
-  const date = new Date(value.includes("T") ? value : `${value.replace(" ", "T")}Z`);
-  if (Number.isNaN(date.getTime())) return value;
-  return date.toLocaleString("ru-RU", {
-    day: "2-digit",
-    month: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-  });
-}
+import {
+  ArrowUp,
+  Paperclip,
+  Globe,
+  Bot,
+  Pencil,
+  ChevronDown,
+  X,
+} from "lucide-react";
+import { Brand, Navigation, Panel, useDismiss } from "./Ui";
+import Today from "./Today";
+import Thread from "./Thread";
 
 const EMPTY_DRAFT = {
   id: "",
@@ -28,50 +29,6 @@ const EMPTY_DRAFT = {
   color: "#2f5d50",
 };
 
-function PaperclipIcon() {
-  return (
-    <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
-      <path
-        fill="currentColor"
-        d="M16.5 6.5v10.2a4.5 4.5 0 0 1-9 0V5.8a3 3 0 0 1 6 0v9.4a1.5 1.5 0 1 1-3 0V7.5h-1.5v7.7a3 3 0 1 0 6 0V5.8a4.5 4.5 0 0 0-9 0v10.9a6 6 0 0 0 12 0V6.5z"
-      />
-    </svg>
-  );
-}
-
-function AgentIcon() {
-  return (
-    <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
-      <path
-        fill="currentColor"
-        d="M12 12a4 4 0 1 0-4-4 4 4 0 0 0 4 4zm0 2c-4 0-7 2-7 4.5V20h14v-1.5C19 16 16 14 12 14z"
-      />
-    </svg>
-  );
-}
-
-function SearchIcon() {
-  return (
-    <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
-      <path
-        fill="currentColor"
-        d="M10.5 4a6.5 6.5 0 1 1 0 13 6.5 6.5 0 0 1 0-13zm0 2a4.5 4.5 0 1 0 0 9 4.5 4.5 0 0 0 0-9zm6.2 9.1 3.6 3.6-1.4 1.4-3.6-3.6z"
-      />
-    </svg>
-  );
-}
-
-function PencilIcon() {
-  return (
-    <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
-      <path
-        fill="currentColor"
-        d="M4 17.2V20h2.8l8.3-8.3-2.8-2.8zm14.7-9.6a1 1 0 0 0 0-1.4l-1.9-1.9a1 1 0 0 0-1.4 0l-1.5 1.5 3.3 3.3z"
-      />
-    </svg>
-  );
-}
-
 function canEdit(agent, me) {
   return agent.owner === "family" || agent.owner === me.id;
 }
@@ -79,7 +36,7 @@ function canEdit(agent, me) {
 export default function App() {
   const [members, setMembers] = useState([]);
   const [me, setMe] = useState(null);
-  const [memberId, setMemberId] = useState("papa");
+  const [memberId, setMemberId] = useState("");
   const [pin, setPin] = useState("");
   const [error, setError] = useState("");
   const [messages, setMessages] = useState([]);
@@ -92,47 +49,133 @@ export default function App() {
   const [tasks, setTasks] = useState([]);
   const [epics, setEpics] = useState([]);
   const [mine, setMine] = useState(false);
-  const [tab, setTab] = useState("chat");
+  const [tab, setTab] = useState("today");
   const [agents, setAgents] = useState([]);
   const [agentId, setAgentId] = useState("");
   const [catalog, setCatalog] = useState({ skills: [], mcp: [], tools: [] });
   const [adding, setAdding] = useState(false);
   const [editingId, setEditingId] = useState("");
   const [agentMenu, setAgentMenu] = useState(false);
-  const [webMenu, setWebMenu] = useState(false);
+  const [dark, setDark] = useState(() => localStorage.theme === "dark");
+  const [collapsed, setCollapsed] = useState(false);
+  const [history, setHistory] = useState(false);
+  const [ready, setReady] = useState(false);
+  const [loaded, setLoaded] = useState(false);
+  const [notice, notify] = useState("");
+  const menu = useDismiss(agentMenu, () => setAgentMenu(false));
+  const input = useRef(null);
+  const request = useRef(0);
+  useEffect(() => {
+    function shortcut(e) {
+      if (
+        !me ||
+        document.querySelector("dialog[open]") ||
+        !(e.metaKey || e.ctrlKey)
+      )
+        return;
+      const target = ["today", "chat", "tasks", "calendar"][
+        Number(e.code.replace("Digit", "")) - 1
+      ];
+      if (e.shiftKey && target) {
+        e.preventDefault();
+        go(target);
+      }
+    }
+    window.addEventListener("keydown", shortcut);
+    return () => window.removeEventListener("keydown", shortcut);
+  }, [me]);
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = dark ? "dark" : "light";
+    localStorage.theme = dark ? "dark" : "light";
+  }, [dark]);
+  useEffect(() => {
+    const handle = (e) =>
+      setError(e.reason?.message || "Не удалось выполнить действие");
+    window.addEventListener("unhandledrejection", handle);
+    return () => window.removeEventListener("unhandledrejection", handle);
+  }, []);
+  useEffect(() => {
+    if (!notice) return;
+    const timer = setTimeout(() => notify(""), 2500);
+    return () => clearTimeout(timer);
+  }, [notice]);
+  useEffect(() => {
+    const el = input.current;
+    if (el) {
+      el.style.height = "auto";
+      el.style.height = el.scrollHeight + "px";
+    }
+  }, [tab, text, loaded]);
+  function go(id) {
+    setHistory(false);
+    setAgentMenu(false);
+    setTab(id);
+  }
+  function fill(value) {
+    setText(value);
+    go("chat");
+    requestAnimationFrame(() => input.current?.focus());
+  }
+  async function open(id) {
+    go("chat");
+    setText("");
+    await refreshAll(id);
+  }
+  async function newChat() {
+    const chat = await api.createChat(agentId);
+    await open(chat.id);
+  }
+
   const [webSearch, setWebSearch] = useState(true);
   const [draft, setDraft] = useState(EMPTY_DRAFT);
 
   useEffect(() => {
-    api.members().then(setMembers).catch(() => setMembers([]));
+    api
+      .members()
+      .then((list) => {
+        setMembers(list);
+        setMemberId(list[0]?.id || "");
+      })
+      .catch(() => setError("Нет связи с сервером. Обновите страницу."));
     api
       .me()
       .then((user) => {
         setMe(user);
       })
-      .catch(() => setMe(null));
+      .catch(() => setMe(null))
+      .finally(() => setReady(true));
   }, []);
 
   useEffect(() => {
     if (!me) return undefined;
     refreshAll();
     const timer = setInterval(() => {
-      api.hitl().then(setHitl).catch(() => {});
-      api.calendarRequests().then(setCalendarRequests).catch(() => {});
+      api
+        .hitl()
+        .then(setHitl)
+        .catch(() => {});
+      api
+        .calendarRequests()
+        .then(setCalendarRequests)
+        .catch(() => {});
     }, 1000);
     return () => clearInterval(timer);
   }, [me, mine]);
 
   async function refreshAll(nextChatId = chatId, nextAgentId = agentId) {
-    const [agentPack, taskList, epicList, pending, requests] = await Promise.all([
-      api.agents(),
-      api.tasks(mine),
-      api.epics(),
-      api.hitl(),
-      api.calendarRequests(),
-    ]);
+    const version = ++request.current;
+    const [agentPack, taskList, epicList, pending, requests] =
+      await Promise.all([
+        api.agents(),
+        api.tasks(mine),
+        api.epics(),
+        api.hitl(),
+        api.calendarRequests(),
+      ]);
     const selected = nextAgentId || agentPack.selected || "family";
     const chatList = await api.chats(selected);
+    if (version !== request.current) return;
     setAgents(agentPack.agents || []);
     setAgentId(selected);
     setCatalog({
@@ -140,11 +183,13 @@ export default function App() {
       mcp: agentPack.mcp || [],
       tools: agentPack.tools || [],
     });
-    const activeId = nextChatId && chatList.some((chat) => chat.id === nextChatId)
-      ? nextChatId
-      : chatList[0]?.id || "";
+    const activeId =
+      nextChatId && chatList.some((chat) => chat.id === nextChatId)
+        ? nextChatId
+        : chatList[0]?.id || "";
     const activeChat = chatList.find((chat) => chat.id === activeId);
     const history = activeId ? (await api.chatHistory(activeId)).messages : [];
+    if (version !== request.current) return;
     setChats(chatList);
     setChatId(activeId);
     setMessages(history);
@@ -153,6 +198,7 @@ export default function App() {
     setEpics(epicList);
     setHitl(pending);
     setCalendarRequests(requests);
+    setLoaded(true);
   }
 
   async function login(event) {
@@ -161,6 +207,7 @@ export default function App() {
     try {
       const user = await api.login(memberId, pin);
       setMe(user);
+      setPin("");
     } catch (err) {
       setError("Не удалось войти. Проверьте PIN.");
     }
@@ -170,16 +217,12 @@ export default function App() {
     event.preventDefault();
     if (!text.trim() || busy) return;
     setBusy(true);
+    setError("");
     try {
       const reply = await api.chat(text.trim(), chatId, agentId, webSearch);
       setText("");
       await refreshAll(reply.chat_id || chatId);
-      if (reply.files?.length) {
-        setMessages((prev) => [
-          ...prev,
-          { role: "assistant", content: reply.text, files: reply.files },
-        ]);
-      }
+      attachFiles(reply);
     } catch (err) {
       setError(String(err.message || err));
     } finally {
@@ -187,6 +230,18 @@ export default function App() {
     }
   }
 
+  function attachFiles(reply) {
+    if (!reply.files?.length) return;
+    setMessages((prev) => {
+      const last = prev.at(-1);
+      if (last?.role === "assistant" && last.content === reply.text)
+        return [...prev.slice(0, -1), { ...last, files: reply.files }];
+      return [
+        ...prev,
+        { role: "assistant", content: reply.text, files: reply.files },
+      ];
+    });
+  }
   async function onFile(event) {
     const file = event.target.files?.[0];
     if (!file) return;
@@ -194,6 +249,7 @@ export default function App() {
     try {
       const reply = await api.upload(file, chatId);
       await refreshAll(reply.chat_id || chatId);
+      attachFiles(reply);
     } finally {
       setBusy(false);
       event.target.value = "";
@@ -230,8 +286,10 @@ export default function App() {
     try {
       if (editingId) {
         await api.updateAgent(editingId, draft);
+        notify("Агент обновлён");
       } else {
         await api.addAgent(draft);
+        notify("Агент добавлен");
       }
       setAdding(false);
       setEditingId("");
@@ -250,274 +308,355 @@ export default function App() {
 
   async function toggleWeb(next) {
     setWebSearch(next);
-    setWebMenu(false);
+
     if (chatId) {
-      await api.patchChat(chatId, { web_search: next });
+      try {
+        await api.patchChat(chatId, { web_search: next });
+      } catch (err) {
+        setWebSearch(!next);
+        setError(err.message);
+      }
     }
   }
 
-  if (!me) {
+  if (!ready) return <div className="skeleton" />;
+  if (!me)
     return (
       <main className="login">
-        <h1>Семейный агент</h1>
         <form onSubmit={login}>
-          <label>
-            Кто вы
-            <select value={memberId} onChange={(e) => setMemberId(e.target.value)}>
-              {members.map((member) => (
-                <option key={member.id} value={member.id}>
-                  {member.name}
-                </option>
-              ))}
-            </select>
-          </label>
+          <Brand />
+          <div className="loginArt" />
+          <h1>Кто входит?</h1>
+          <div className="people">
+            {members.map((m) => (
+              <button
+                key={m.id}
+                type="button"
+                aria-pressed={memberId === m.id}
+                onClick={() => {
+                  setMemberId(m.id);
+                  setPin("");
+                  setError("");
+                }}
+              >
+                <PersonAvatar member={m} size={39} />
+                {m.name}
+              </button>
+            ))}
+          </div>
           <label>
             PIN
-            <input value={pin} onChange={(e) => setPin(e.target.value)} type="password" />
+            <input
+              required
+              autoComplete="current-password"
+              type="password"
+              value={pin}
+              onChange={(e) => setPin(e.target.value)}
+            />
           </label>
-          <button type="submit">Войти</button>
-          {error ? <p className="error">{error}</p> : null}
+          <button className="primary" disabled={!members.length}>
+            Войти
+          </button>
+          {error && <p className="error">{error}</p>}
         </form>
       </main>
     );
-  }
-
   const currentAgent = agents.find((agent) => agent.id === agentId);
   const primaryAgents = agents.filter((agent) => agent.mode !== "subagent");
-  const subagents = agents.filter((agent) => agent.mode === "subagent" || agent.mode === "all");
+  const subagents = agents.filter(
+    (agent) => agent.mode === "subagent" || agent.mode === "all",
+  );
 
   return (
-    <div className="shell">
-      <header>
-        <div>
-          <strong>Семейный агент</strong>
-          <span className="me-chip">
-            <PersonAvatar member={me} size={24} />
-            {me.name}
-          </span>
-        </div>
-        <nav>
-          <button className={tab === "chat" ? "active" : ""} onClick={() => setTab("chat")}>
-            Чат
-          </button>
-          <button className={tab === "tasks" ? "active" : ""} onClick={() => setTab("tasks")}>
-            Задачи
-          </button>
-          <button className={tab === "calendar" ? "active" : ""} onClick={() => setTab("calendar")}>
-            Календарь
-          </button>
-        </nav>
-      </header>
-
-      {error ? <p className="error">{error}</p> : null}
-
-      {hitl.map((item) => (
-        <section key={item.id} className="card">
-          <p>
-            {item.kind === "bash"
-              ? "Подтвердите изменение файлов"
-              : item.kind === "agent"
-                ? "Подтвердите добавление семейного агента"
-                : "Подтвердите вызов MCP"}
-          </p>
-          <pre>{JSON.stringify(item.payload, null, 2)}</pre>
-          <div className="row">
-            <button onClick={() => api.resolveHitl(item.id, true)}>Разрешить</button>
-            <button className="ghost" onClick={() => api.resolveHitl(item.id, false)}>
-              Отклонить
-            </button>
+    <div className={collapsed ? "shell collapsed" : "shell"}>
+      <Navigation
+        {...{
+          me,
+          tab,
+          go,
+          chats,
+          chatId,
+          open,
+          newChat,
+          busy,
+          dark,
+          history,
+          setHistory,
+        }}
+        toggle={() => setDark(!dark)}
+        collapse={() => setCollapsed(!collapsed)}
+      />
+      <main className="workspace">
+        {notice && (
+          <div role="status" className="toast">
+            {notice}
           </div>
-        </section>
-      ))}
-
-      {calendarRequests.map((item) => (
-        <section key={item.id} className="card">
-          <p>
-            {item.requester} просит посмотреть ваш календарь. Разрешить только просмотр?
-          </p>
-          <div className="row">
-            <button
-              onClick={async () => {
-                await api.decideCalendar(item.requester, true);
-                await refreshAll();
-              }}
-            >
-              Разрешить
-            </button>
-            <button
-              className="ghost"
-              onClick={async () => {
-                await api.decideCalendar(item.requester, false);
-                await refreshAll();
-              }}
-            >
-              Отклонить
-            </button>
-          </div>
-        </section>
-      ))}
-
-      {tab === "chat" ? (
-        <section className="chat-layout">
-          <aside className="chat-list">
-            <button
-              onClick={async () => {
-                const created = await api.createChat(agentId);
-                await refreshAll(created.id);
-              }}
-            >
-              Новый чат
-            </button>
-            {chats.map((chat) => (
+        )}
+        {error && (
+          <div role="alert" className="error row">
+            {error}
+            {!loaded && (
               <button
-                key={chat.id}
-                className={chat.id === chatId ? "chat-item active" : "chat-item"}
-                onClick={() => refreshAll(chat.id)}
+                onClick={() => {
+                  setError("");
+                  refreshAll();
+                }}
               >
-                <strong>{chat.title}</strong>
-                <span>{formatChatTime(chat.updated_at)}</span>
+                Повторить
               </button>
-            ))}
-          </aside>
-          <div className="chat">
-            <div className="thread">
-              {messages.length === 0 ? <p className="empty">Пока нет сообщений. Напишите первое.</p> : null}
-              {messages.map((message) => (
-                <article key={message.id || message.content} className={message.role}>
-                  <p>{message.content}</p>
-                  {message.created_at ? <time>{formatChatTime(message.created_at)}</time> : null}
-                  {(message.files || []).map((file) => (
-                    <a key={file.id} href={file.url}>
-                      Скачать {file.name}
-                    </a>
-                  ))}
-                </article>
-              ))}
+            )}
+            <button onClick={() => setError("")}>
+              <X />
+            </button>
+          </div>
+        )}
+        {hitl.map((item) => (
+          <section key={item.id} className="card">
+            <p>
+              {item.kind === "bash"
+                ? "Подтвердите изменение файлов"
+                : item.kind === "agent"
+                  ? "Подтвердите добавление семейного агента"
+                  : "Подтвердите вызов MCP"}
+            </p>
+            <p>
+              {item.payload?.command ||
+                item.payload?.name ||
+                item.payload?.tool}
+            </p>
+            <details open>
+              <summary>Подробности действия</summary>
+              <pre>{JSON.stringify(item.payload, null, 2)}</pre>
+            </details>
+            <div className="row">
+              <button onClick={() => api.resolveHitl(item.id, true)}>
+                Разрешить
+              </button>
+              <button
+                className="ghost"
+                onClick={() => api.resolveHitl(item.id, false)}
+              >
+                Отклонить
+              </button>
             </div>
+          </section>
+        ))}
+
+        {calendarRequests.map((item) => (
+          <section key={item.id} className="card">
+            <p>
+              {item.requester} просит посмотреть ваш календарь. Разрешить только
+              просмотр?
+            </p>
+            <div className="row">
+              <button
+                onClick={async () => {
+                  await api.decideCalendar(item.requester, true);
+                  await refreshAll();
+                }}
+              >
+                Разрешить
+              </button>
+              <button
+                className="ghost"
+                onClick={async () => {
+                  await api.decideCalendar(item.requester, false);
+                  await refreshAll();
+                }}
+              >
+                Отклонить
+              </button>
+            </div>
+          </section>
+        ))}
+
+        {!loaded ? (
+          <div className="skeleton" />
+        ) : tab === "today" ? (
+          <Today
+            {...{ me, tasks, go, notify }}
+            ask={fill}
+            reload={refreshAll}
+          />
+        ) : tab === "chat" ? (
+          <section className="chat">
+            <Thread {...{ messages, busy, fill, notify, me }} />
             {adding ? (
-              <form className="agent-form composer-form" onSubmit={saveAgent}>
-                <strong>{editingId ? `Изменить ${editingId}` : "Новый агент"}</strong>
-                <input
-                  placeholder="id латиницей"
-                  value={draft.id}
-                  disabled={Boolean(editingId)}
-                  onChange={(e) => setDraft({ ...draft, id: e.target.value })}
-                />
-                <input
-                  placeholder="Описание"
-                  value={draft.description}
-                  onChange={(e) => setDraft({ ...draft, description: e.target.value })}
-                />
-                <select value={draft.mode} onChange={(e) => setDraft({ ...draft, mode: e.target.value })}>
-                  <option value="primary">основной</option>
-                  <option value="subagent">субагент</option>
-                  <option value="all">оба режима</option>
-                </select>
-                <select value={draft.scope} onChange={(e) => setDraft({ ...draft, scope: e.target.value })}>
-                  <option value="personal">личный</option>
-                  <option value="family">семейный</option>
-                </select>
-                <textarea
-                  placeholder="Системная инструкция"
-                  value={draft.system}
-                  onChange={(e) => setDraft({ ...draft, system: e.target.value })}
-                />
-                <fieldset>
-                  <legend>Навыки</legend>
-                  {catalog.skills.map((skill) => (
-                    <label key={skill}>
-                      <input
-                        type="checkbox"
-                        checked={draft.skills.includes(skill)}
-                        onChange={(e) =>
-                          setDraft({
-                            ...draft,
-                            skills: e.target.checked
-                              ? [...draft.skills, skill]
-                              : draft.skills.filter((item) => item !== skill),
-                          })
-                        }
-                      />
-                      {skill}
-                    </label>
-                  ))}
-                </fieldset>
-                <fieldset>
-                  <legend>MCP</legend>
-                  {catalog.mcp.length === 0 ? <span>нет серверов</span> : null}
-                  {catalog.mcp.map((server) => (
-                    <label key={server}>
-                      <input
-                        type="checkbox"
-                        checked={draft.mcp.includes(server)}
-                        onChange={(e) =>
-                          setDraft({
-                            ...draft,
-                            mcp: e.target.checked
-                              ? [...draft.mcp, server]
-                              : draft.mcp.filter((item) => item !== server),
-                          })
-                        }
-                      />
-                      {server}
-                    </label>
-                  ))}
-                </fieldset>
-                <fieldset>
-                  <legend>Инструменты</legend>
-                  <span>Пустой список оставляет все инструменты агента.</span>
-                  {catalog.tools.map((tool) => (
-                    <label key={tool}>
-                      <input
-                        type="checkbox"
-                        checked={draft.tools.includes(tool)}
-                        onChange={(e) =>
-                          setDraft({
-                            ...draft,
-                            tools: e.target.checked
-                              ? [...draft.tools, tool]
-                              : draft.tools.filter((item) => item !== tool),
-                          })
-                        }
-                      />
-                      {tool}
-                    </label>
-                  ))}
-                </fieldset>
-                <div className="row">
-                  <button type="submit">Сохранить агента</button>
-                  <button
-                    type="button"
-                    className="ghost"
-                    onClick={() => {
-                      setAdding(false);
-                      setEditingId("");
-                    }}
+              <Panel
+                title={editingId ? "Настройки агента" : "Новый агент"}
+                close={() => setAdding(false)}
+              >
+                <form className="agent-form" onSubmit={saveAgent}>
+                  {error && <p className="error">{error}</p>}
+                  <input
+                    placeholder="id латиницей"
+                    value={draft.id}
+                    disabled={Boolean(editingId)}
+                    onChange={(e) => setDraft({ ...draft, id: e.target.value })}
+                  />
+                  <input
+                    placeholder="Описание"
+                    value={draft.description}
+                    onChange={(e) =>
+                      setDraft({ ...draft, description: e.target.value })
+                    }
+                  />
+                  <select
+                    aria-label="Режим"
+                    value={draft.mode}
+                    onChange={(e) =>
+                      setDraft({ ...draft, mode: e.target.value })
+                    }
                   >
-                    Отмена
-                  </button>
-                </div>
-              </form>
+                    <option value="primary">основной</option>
+                    <option value="subagent">субагент</option>
+                    <option value="all">оба режима</option>
+                  </select>
+                  <select
+                    aria-label="Доступ"
+                    disabled={Boolean(editingId)}
+                    value={draft.scope}
+                    onChange={(e) =>
+                      setDraft({ ...draft, scope: e.target.value })
+                    }
+                  >
+                    <option value="personal">личный</option>
+                    <option value="family">семейный</option>
+                  </select>
+                  <textarea
+                    placeholder="Системная инструкция"
+                    value={draft.system}
+                    onChange={(e) =>
+                      setDraft({ ...draft, system: e.target.value })
+                    }
+                  />
+                  <fieldset>
+                    <legend>Навыки</legend>
+                    {catalog.skills.map((skill) => (
+                      <label key={skill}>
+                        <input
+                          type="checkbox"
+                          checked={draft.skills.includes(skill)}
+                          onChange={(e) =>
+                            setDraft({
+                              ...draft,
+                              skills: e.target.checked
+                                ? [...draft.skills, skill]
+                                : draft.skills.filter((item) => item !== skill),
+                            })
+                          }
+                        />
+                        {skill}
+                      </label>
+                    ))}
+                  </fieldset>
+                  <fieldset>
+                    <legend>MCP</legend>
+                    {catalog.mcp.length === 0 ? (
+                      <span>нет серверов</span>
+                    ) : null}
+                    {catalog.mcp.map((server) => (
+                      <label key={server}>
+                        <input
+                          type="checkbox"
+                          checked={draft.mcp.includes(server)}
+                          onChange={(e) =>
+                            setDraft({
+                              ...draft,
+                              mcp: e.target.checked
+                                ? [...draft.mcp, server]
+                                : draft.mcp.filter((item) => item !== server),
+                            })
+                          }
+                        />
+                        {server}
+                      </label>
+                    ))}
+                  </fieldset>
+                  <fieldset>
+                    <legend>Инструменты</legend>
+                    <span>Пустой список оставляет все инструменты агента.</span>
+                    {catalog.tools.map((tool) => (
+                      <label key={tool}>
+                        <input
+                          type="checkbox"
+                          checked={draft.tools.includes(tool)}
+                          onChange={(e) =>
+                            setDraft({
+                              ...draft,
+                              tools: e.target.checked
+                                ? [...draft.tools, tool]
+                                : draft.tools.filter((item) => item !== tool),
+                            })
+                          }
+                        />
+                        {tool}
+                      </label>
+                    ))}
+                  </fieldset>
+                  <div className="row">
+                    <button className="primary" type="submit">
+                      Сохранить агента
+                    </button>
+                    <button
+                      type="button"
+                      className="ghost"
+                      onClick={() => {
+                        setAdding(false);
+                        setEditingId("");
+                      }}
+                    >
+                      Отмена
+                    </button>
+                  </div>
+                </form>
+              </Panel>
             ) : null}
             <form onSubmit={send} className="composer">
-              <div className="composer-menu">
+              <textarea
+                ref={input}
+                rows={1}
+                placeholder="Напишите агенту…"
+                value={text}
+                disabled={busy}
+                onChange={(e) => setText(e.target.value)}
+                onKeyDown={(e) => {
+                  if (
+                    e.key === "Enter" &&
+                    !e.shiftKey &&
+                    !e.nativeEvent.isComposing
+                  ) {
+                    e.preventDefault();
+                    e.currentTarget.form.requestSubmit();
+                  }
+                }}
+              />
+              <div className="composer-menu" ref={menu}>
                 <button
                   type="button"
                   className="icon"
+                  disabled={busy}
                   aria-label="Агент"
                   aria-expanded={agentMenu}
                   onClick={() => {
                     setAgentMenu((value) => !value);
-                    setWebMenu(false);
                   }}
                 >
-                  <AgentIcon />
+                  <Bot />
                   <span>{currentAgent?.id || agentId}</span>
+                  <ChevronDown />
                 </button>
                 {agentMenu ? (
                   <div className="popover" role="menu">
                     {primaryAgents.map((agent) => (
-                      <div key={agent.id} className={agent.id === agentId ? "agent-card active" : "agent-card"}>
+                      <div
+                        key={agent.id}
+                        className={
+                          agent.id === agentId
+                            ? "agent-card active"
+                            : "agent-card"
+                        }
+                      >
                         <button
                           type="button"
                           className="agent-pick"
@@ -536,18 +675,22 @@ export default function App() {
                             aria-label={`Изменить ${agent.id}`}
                             onClick={() => startEdit(agent)}
                           >
-                            <PencilIcon />
+                            <Pencil />
                           </button>
                         ) : null}
                       </div>
                     ))}
-                    {subagents.filter((agent) => agent.mode === "subagent").length ? (
+                    {subagents.filter((agent) => agent.mode === "subagent")
+                      .length ? (
                       <p className="agent-subhead">Субагентов вызывает агент</p>
                     ) : null}
                     {subagents
                       .filter((agent) => agent.mode === "subagent")
                       .map((agent) => (
-                        <div key={`sub-${agent.id}`} className="agent-card muted">
+                        <div
+                          key={`sub-${agent.id}`}
+                          className="agent-card muted"
+                        >
                           <span>
                             <strong>{agent.id}</strong>
                             <em>{agent.description}</em>
@@ -559,7 +702,7 @@ export default function App() {
                               aria-label={`Изменить ${agent.id}`}
                               onClick={() => startEdit(agent)}
                             >
-                              <PencilIcon />
+                              <Pencil />
                             </button>
                           ) : null}
                         </div>
@@ -570,59 +713,49 @@ export default function App() {
                   </div>
                 ) : null}
               </div>
-              <div className="composer-menu">
-                <button
-                  type="button"
-                  className={webSearch ? "icon on" : "icon"}
-                  aria-label="Поиск в интернете"
-                  aria-expanded={webMenu}
-                  aria-pressed={webSearch}
-                  onClick={() => {
-                    setWebMenu((value) => !value);
-                    setAgentMenu(false);
-                  }}
-                >
-                  <SearchIcon />
-                  <span className="sr-only">{webSearch ? "Поиск вкл" : "Поиск выкл"}</span>
-                </button>
-                {webMenu ? (
-                  <div className="popover compact" role="menu">
-                    <button type="button" className={webSearch ? "chat-item active" : "chat-item"} onClick={() => toggleWeb(true)}>
-                      Включить поиск
-                    </button>
-                    <button type="button" className={!webSearch ? "chat-item active" : "chat-item"} onClick={() => toggleWeb(false)}>
-                      Выключить поиск
-                    </button>
-                  </div>
-                ) : null}
-              </div>
-              <input
-                value={text}
-                onChange={(e) => setText(e.target.value)}
-                placeholder="Напишите семье или агенту"
-              />
-              <label className="icon file" aria-label="Файл" title="Файл">
-                <PaperclipIcon />
-                <input type="file" onChange={onFile} />
-              </label>
-              <button disabled={busy} type="submit">
-                Отправить
+              <button
+                type="button"
+                aria-label="Поиск в интернете"
+                title="Поиск в интернете"
+                disabled={busy}
+                aria-pressed={webSearch}
+                onClick={() => toggleWeb(!webSearch)}
+              >
+                <Globe />
+                <span className="searchLabel">Поиск</span>
+              </button>
+              <button
+                type="button"
+                disabled={busy}
+                title="Прикрепить файл"
+                onClick={(e) => e.currentTarget.nextElementSibling.click()}
+              >
+                <Paperclip />
+              </button>
+              <input hidden type="file" onChange={onFile} />
+              <button
+                className="primary"
+                aria-label="Отправить"
+                disabled={busy || !text.trim()}
+              >
+                <ArrowUp />
               </button>
             </form>
-          </div>
-        </section>
-      ) : tab === "tasks" ? (
-        <TaskBoard
-          tasks={tasks}
-          epics={epics}
-          members={members}
-          mine={mine}
-          onMine={setMine}
-          onReload={refreshAll}
-        />
-      ) : (
-        <CalendarView me={me} members={members} />
-      )}
+          </section>
+        ) : tab === "tasks" ? (
+          <TaskBoard
+            notify={notify}
+            tasks={tasks}
+            epics={epics}
+            members={members}
+            mine={mine}
+            onMine={setMine}
+            onReload={refreshAll}
+          />
+        ) : (
+          <CalendarView notify={notify} me={me} members={members} />
+        )}
+      </main>
     </div>
   );
 }

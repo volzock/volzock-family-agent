@@ -6,9 +6,10 @@ from fastapi import FastAPI, File, Form, HTTPException, Request, Response, Uploa
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from itsdangerous import BadSignature, URLSafeSerializer
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from family_agent.runtime import AgentRuntime
+from family_agent.subtasks import suggest_subtasks
 from family_agent.tools import ToolError
 
 COOKIE = "family_session"
@@ -64,7 +65,19 @@ class HitlBody(BaseModel):
     approved: bool
 
 
+class SubtaskBody(BaseModel):
+    text: str
+    done: bool = False
+
+
+class SuggestionBody(BaseModel):
+    title: str
+    note: str = ""
+    existing: list[str] = Field(default_factory=list)
+
+
 class TaskBody(BaseModel):
+    subtasks: list[SubtaskBody] | None = None
     title: str | None = None
     status: str | None = None
     assignee: str | None = None
@@ -450,6 +463,19 @@ def create_app(runtime: AgentRuntime) -> FastAPI:
         member_id = current_member(request)
         return runtime.tasks.list_tasks(member_id, mine=mine)
 
+    @app.post("/api/tasks/suggest-subtasks")
+    def suggest(body: SuggestionBody, request: Request):
+        current_member(request)
+        if not body.title.strip():
+            raise HTTPException(400, "Введите название задачи")
+        try:
+            items = suggest_subtasks(runtime.model, body.title, body.note, body.existing)
+        except ValueError as exc:
+            raise HTTPException(502, "Не удалось разобрать ответ модели. Попробуйте ещё раз.") from exc
+        except Exception as exc:
+            raise HTTPException(502, "Модель недоступна. Проверьте подключение и настройки модели.") from exc
+        return {"suggestions": items}
+
     @app.post("/api/tasks")
     def add_task(body: TaskBody, request: Request):
         member_id = current_member(request)
@@ -459,6 +485,8 @@ def create_app(runtime: AgentRuntime) -> FastAPI:
             return runtime.tasks.add_task(
                 member_id,
                 title=body.title,
+                status=body.status or "todo",
+                subtasks=[item.model_dump() for item in body.subtasks or []],
                 scope=body.scope or "family",
                 assignee=body.assignee or "",
                 due=body.due or "",
@@ -479,6 +507,7 @@ def create_app(runtime: AgentRuntime) -> FastAPI:
             return runtime.tasks.update_task(
                 member_id,
                 task_id,
+                subtasks=[item.model_dump() for item in body.subtasks] if body.subtasks is not None else None,
                 title=body.title,
                 status=body.status,
                 assignee=body.assignee,

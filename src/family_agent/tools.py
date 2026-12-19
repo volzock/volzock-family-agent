@@ -210,11 +210,12 @@ class ToolBelt:
             end=str(args.get("end") or ""),
             note=str(args.get("note") or ""),
             epic=str(args.get("epic") or ""),
+            subtasks=args.get("subtasks"),
         )
 
     def tool_update_task(self, member_id: str, args: dict) -> dict:
         task_id = str(args["id"])
-        fields = {k: args.get(k) for k in ("title", "status", "assignee", "due", "start", "end", "note", "epic")}
+        fields = {k: args.get(k) for k in ("title", "status", "assignee", "due", "start", "end", "note", "epic", "subtasks")}
         return self.tasks.update_task(member_id, task_id, **fields)
 
     def tool_complete_task(self, member_id: str, args: dict) -> dict:

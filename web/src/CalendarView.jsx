@@ -1,4 +1,13 @@
-import { useEffect, useMemo, useState } from "react";
+import { Panel, prettyDay, useDismiss } from "./Ui";
+import {
+  ChevronLeft,
+  ChevronRight,
+  ChevronDown,
+  Plus,
+  Layers,
+} from "lucide-react";
+import { personColor } from "./PersonAvatar";
+import { useEffect, useRef, useMemo, useState } from "react";
 import { api } from "./api.js";
 
 const WEEKDAYS = ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"];
@@ -43,7 +52,7 @@ function sourceKey(event, memberId) {
   return event.owner;
 }
 
-export default function CalendarView({ me, members }) {
+export default function CalendarView({ me, members, notify }) {
   const today = isoDay(new Date());
   const [cursor, setCursor] = useState(() => new Date());
   const [selected, setSelected] = useState(today);
@@ -56,23 +65,43 @@ export default function CalendarView({ me, members }) {
   const [scope, setScope] = useState("family");
   const [error, setError] = useState("");
 
+  const [feedback, setFeedback] = useState("");
+  const [panel, setPanel] = useState(false);
+  const menu = useDismiss(menuOpen, () => setMenuOpen(false));
+  const request = useRef(0);
+  function select(day) {
+    setSelected(isoDay(day));
+    setCursor(day);
+    setPanel(true);
+    setFeedback("");
+    setError("");
+    setTitle("");
+    setTime("");
+  }
   const month = monthKey(cursor);
 
   async function load(nextMonth = month) {
+    const version = ++request.current;
     const accessInfo = await api.calendarAccess();
+    if (version !== request.current) return;
     setAccess(accessInfo);
     const own = await api.calendar(nextMonth);
     const shared = [];
     for (const item of accessInfo.viewable) {
-      if (!item.allowed) continue;
+      if (!item.allowed || !visible.includes(item.id)) continue;
       shared.push(...(await api.calendar(nextMonth, item.id)));
     }
-    setEvents([...own, ...shared]);
+    if (version === request.current)
+      setEvents(
+        [...own, ...shared].sort((a, b) =>
+          (a.time || "").localeCompare(b.time || ""),
+        ),
+      );
   }
 
   useEffect(() => {
     load().catch((err) => setError(String(err.message || err)));
-  }, [month]);
+  }, [month, visible]);
 
   const shown = useMemo(
     () => events.filter((event) => visible.includes(sourceKey(event, me.id))),
@@ -102,7 +131,9 @@ export default function CalendarView({ me, members }) {
   function toggleSource(id, allowed) {
     if (!allowed) return;
     setVisible((current) =>
-      current.includes(id) ? current.filter((item) => item !== id) : [...current, id],
+      current.includes(id)
+        ? current.filter((item) => item !== id)
+        : [...current, id],
     );
   }
 
@@ -113,30 +144,74 @@ export default function CalendarView({ me, members }) {
 
   return (
     <section className="calendar">
+      <div className="row">
+        <h1>Календарь</h1>
+        <button
+          className="primary"
+          onClick={() =>
+            select(
+              selected.startsWith(month)
+                ? new Date(selected + "T12:00")
+                : cursor,
+            )
+          }
+        >
+          <Plus />
+          Событие
+        </button>
+      </div>
       <div className="calendar-toolbar">
         <div className="row">
           <button
             className="ghost"
-            onClick={() => setCursor(new Date(cursor.getFullYear(), cursor.getMonth() - 1, 1))}
+            onClick={() =>
+              setCursor(
+                new Date(cursor.getFullYear(), cursor.getMonth() - 1, 1),
+              )
+            }
           >
-            Назад
+            <ChevronLeft aria-label="Назад" />
           </button>
           <strong>
             {MONTHS[cursor.getMonth()]} {cursor.getFullYear()}
           </strong>
           <button
             className="ghost"
-            onClick={() => setCursor(new Date(cursor.getFullYear(), cursor.getMonth() + 1, 1))}
+            onClick={() =>
+              setCursor(
+                new Date(cursor.getFullYear(), cursor.getMonth() + 1, 1),
+              )
+            }
           >
-            Вперёд
+            <ChevronRight aria-label="Вперёд" />
           </button>
         </div>
-        <div className="calendar-filter">
-          <button type="button" className="ghost" aria-expanded={menuOpen} onClick={() => setMenuOpen((value) => !value)}>
-            {visibleLabel || "Календари"}
+        <button
+          className="outline"
+          onClick={() => {
+            setCursor(new Date());
+            setSelected(today);
+          }}
+        >
+          Сегодня
+        </button>
+        <div className="calendar-filter" ref={menu}>
+          <button
+            type="button"
+            className="ghost"
+            aria-expanded={menuOpen}
+            onClick={() => setMenuOpen((value) => !value)}
+          >
+            <Layers />
+            <span>{visibleLabel || "Календари"}</span>
+            <ChevronDown />
           </button>
           {menuOpen ? (
-            <div className="popover calendar-menu" role="listbox" aria-label="Какие календари показывать">
+            <div
+              className="popover calendar-menu"
+              role="listbox"
+              aria-label="Какие календари показывать"
+            >
               {options.map((item) => (
                 <label key={item.id}>
                   <input
@@ -147,9 +222,18 @@ export default function CalendarView({ me, members }) {
                   />
                   <span>{item.name}</span>
                   {item.id !== "family" && item.id !== "me" ? (
-                    <em>{item.allowed ? "просмотр" : item.pending ? "ждём ответа" : "закрыт"}</em>
+                    <em>
+                      {item.allowed
+                        ? "просмотр"
+                        : item.pending
+                          ? "ждём ответа"
+                          : "закрыт"}
+                    </em>
                   ) : null}
-                  {item.id !== "family" && item.id !== "me" && !item.allowed && !item.pending ? (
+                  {item.id !== "family" &&
+                  item.id !== "me" &&
+                  !item.allowed &&
+                  !item.pending ? (
                     <button
                       type="button"
                       className="ghost"
@@ -157,6 +241,7 @@ export default function CalendarView({ me, members }) {
                         event.preventDefault();
                         event.stopPropagation();
                         await api.requestCalendar(item.id);
+                        notify("Запрос отправлен");
                         await load();
                       }}
                     >
@@ -173,58 +258,90 @@ export default function CalendarView({ me, members }) {
       {error ? <p className="error">{error}</p> : null}
 
       <>
-          <div className="calendar-grid">
-            {WEEKDAYS.map((day) => (
-              <div key={day} className="calendar-weekday">
-                {day}
-              </div>
-            ))}
-            {cells.map((day) => {
-              const key = isoDay(day);
-              const inMonth = day.getMonth() === cursor.getMonth();
-              return (
-                <button
-                  key={key}
-                  className={[
-                    "calendar-day",
-                    inMonth ? "" : "muted",
-                    key === selected ? "selected" : "",
-                    key === today ? "today" : "",
-                  ]
-                    .filter(Boolean)
-                    .join(" ")}
-                  onClick={() => setSelected(key)}
-                >
-                  <span>{day.getDate()}</span>
-                  {(byDay[key] || []).slice(0, 3).map((event) => (
-                    <em key={event.id} className={sourceKey(event, me.id) === "me" ? "mine" : sourceKey(event, me.id) === "family" ? "family" : "other"}>
-                      {event.time ? `${event.time} ` : ""}
-                      {event.title}
-                    </em>
-                  ))}
-                </button>
-              );
-            })}
-          </div>
+        <div className="calendar-grid">
+          {WEEKDAYS.map((day) => (
+            <div key={day} className="calendar-weekday">
+              {day}
+            </div>
+          ))}
+          {cells.map((day) => {
+            const key = isoDay(day);
+            const inMonth = day.getMonth() === cursor.getMonth();
+            return (
+              <button
+                key={key}
+                className={[
+                  "calendar-day",
+                  inMonth ? "" : "muted",
+                  key === selected ? "selected" : "",
+                  key === today ? "today" : "",
+                ]
+                  .filter(Boolean)
+                  .join(" ")}
+                aria-label={prettyDay(key)}
+                onClick={() => select(day)}
+              >
+                <span>{day.getDate()}</span>
+                {(byDay[key] || []).slice(0, 3).map((event) => (
+                  <em
+                    key={event.id}
+                    style={{ "--event": personColor(sourceKey(event, me.id)) }}
+                    className={
+                      sourceKey(event, me.id) === "me"
+                        ? "mine"
+                        : sourceKey(event, me.id) === "family"
+                          ? "family"
+                          : "other"
+                    }
+                  >
+                    {event.time ? `${event.time} ` : ""}
+                    {event.title}
+                  </em>
+                ))}
+                {byDay[key]?.length > 3 && (
+                  <small>+ ещё {byDay[key].length - 3}</small>
+                )}
+              </button>
+            );
+          })}
+        </div>
 
-          <section className="calendar-day-panel">
-            <h2>{selected}</h2>
-            {dayEvents.length === 0 ? <p className="empty">В этот день событий нет.</p> : null}
+        {panel && (
+          <Panel title={prettyDay(selected)} close={() => setPanel(false)}>
+            {feedback && (
+              <p role="status" className="accent">
+                {feedback}
+              </p>
+            )}
+            {error && <p className="error">{error}</p>}
+            {dayEvents.length === 0 ? (
+              <p className="empty">В этот день событий нет.</p>
+            ) : null}
             {dayEvents.map((event) => (
-              <article key={event.id} className="task">
+              <article key={event.id} className="event">
                 <strong>
                   {event.time ? `${event.time} · ` : ""}
                   {event.title}
                 </strong>
                 <p>
                   {sourceName(event)}
-                  {event.participants?.length ? ` · ${event.participants.join(", ")}` : ""}
+                  {event.participants?.length
+                    ? ` · ${event.participants.join(", ")}`
+                    : ""}
                 </p>
                 {event.editable ? (
                   <button
                     className="ghost"
                     onClick={async () => {
-                      await api.deleteEvent(event.id);
+                      if (!confirm("Удалить событие «" + event.title + "»?"))
+                        return;
+                      try {
+                        await api.deleteEvent(event.id);
+                        setFeedback("Событие удалено");
+                      } catch (err) {
+                        setError(err.message);
+                        return;
+                      }
                       await load();
                     }}
                   >
@@ -237,34 +354,53 @@ export default function CalendarView({ me, members }) {
             ))}
 
             <form
-                className="calendar-form"
-                onSubmit={async (event) => {
-                  event.preventDefault();
-                  if (!title.trim()) return;
+              className="calendar-form"
+              onSubmit={async (event) => {
+                event.preventDefault();
+                if (!title.trim()) return;
+                setFeedback("");
+                setError("");
+                try {
                   await api.addEvent({
                     title: title.trim(),
                     date: selected,
                     time,
                     scope,
                   });
-                  setTitle("");
-                  setTime("");
-                  await load();
-                }}
-              >
-                <input
-                  value={title}
-                  onChange={(e) => setTitle(e.target.value)}
-                  placeholder="Новое событие"
-                />
-                <input value={time} onChange={(e) => setTime(e.target.value)} placeholder="ЧЧ:ММ" />
-                <select value={scope} onChange={(e) => setScope(e.target.value)}>
-                  <option value="family">Семейный</option>
-                  <option value="personal">Личный</option>
-                </select>
-                <button type="submit">Добавить</button>
-              </form>
-          </section>
+                  setFeedback("Событие добавлено");
+                  if (!visible.includes(scope === "family" ? "family" : "me"))
+                    toggleSource(scope === "family" ? "family" : "me", true);
+                } catch (err) {
+                  setError(err.message);
+                  return;
+                }
+                setTitle("");
+                setTime("");
+                await load();
+              }}
+            >
+              <input
+                value={title}
+                onChange={(e) => setTitle(e.target.value)}
+                placeholder="Новое событие"
+              />
+              <input
+                aria-label="Время"
+                type="time"
+                value={time}
+                onChange={(e) => setTime(e.target.value)}
+                placeholder="ЧЧ:ММ"
+              />
+              <select value={scope} onChange={(e) => setScope(e.target.value)}>
+                <option value="family">Семейный</option>
+                <option value="personal">Личный</option>
+              </select>
+              <button className="primary" type="submit">
+                Добавить
+              </button>
+            </form>
+          </Panel>
+        )}
       </>
 
       {access.grants.length ? (
@@ -274,7 +410,8 @@ export default function CalendarView({ me, members }) {
             const names = grant.family
               ? ["вся семья"]
               : (grant.viewers || []).map(
-                  (id) => members.find((member) => member.id === id)?.name || id,
+                  (id) =>
+                    members.find((member) => member.id === id)?.name || id,
                 );
             return (
               <div key={`${grant.owner}-${index}`} className="row">
@@ -285,10 +422,13 @@ export default function CalendarView({ me, members }) {
                     className="ghost"
                     onClick={async () => {
                       await api.revokeCalendar(viewer);
+                      notify("Доступ закрыт");
                       await load();
                     }}
                   >
-                    Закрыть для {members.find((member) => member.id === viewer)?.name || viewer}
+                    Закрыть для{" "}
+                    {members.find((member) => member.id === viewer)?.name ||
+                      viewer}
                   </button>
                 ))}
               </div>
@@ -296,7 +436,10 @@ export default function CalendarView({ me, members }) {
           })}
         </section>
       ) : null}
-      <p className="empty">Вы вошли как {me.name}. Чужой календарь можно только смотреть после разрешения.</p>
+      <p className="empty">
+        Вы вошли как {me.name}. Чужой календарь можно только смотреть после
+        разрешения.
+      </p>
     </section>
   );
 }

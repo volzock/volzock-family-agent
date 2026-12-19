@@ -4,6 +4,7 @@ import re
 
 from family_agent.markdown_ops import Epic, Task, new_id, parse_epics, parse_tasks, render_epics, render_tasks
 from family_agent.memory import MemoryStore
+from family_agent.subtasks import normalize_subtasks
 
 TIME_RE = re.compile(r"^([01]?\d|2[0-3]):([0-5]\d)$")
 
@@ -141,6 +142,7 @@ class TaskStore:
         note: str = "",
         status: str = "todo",
         epic: str = "",
+        subtasks: list[dict] | None = None,
     ) -> dict:
         scope = "personal" if scope == "personal" else "family"
         path = self.personal_path(member_id) if scope == "personal" else self.family_path()
@@ -159,6 +161,7 @@ class TaskStore:
             note=note,
             scope=scope,
             epic=self._resolve_epic(member_id, epic, scope),
+            subtasks=normalize_subtasks(subtasks) if subtasks is not None else [],
         )
         tasks.append(task)
         self.memory.write(member_id, path, render_tasks(heading, tasks))
@@ -177,6 +180,8 @@ class TaskStore:
 
     def update_task(self, member_id: str, task_id: str, **fields) -> dict:
         path, heading, tasks, task = self._locate(member_id, task_id)
+        if fields.get("subtasks") is not None:
+            fields["subtasks"] = normalize_subtasks(fields["subtasks"])
         if "epic" in fields and fields["epic"] is not None:
             fields = {**fields, "epic": self._resolve_epic(member_id, str(fields["epic"]), task.scope)}
         start = fields["start"] if "start" in fields and fields["start"] is not None else task.start
