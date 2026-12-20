@@ -1,6 +1,10 @@
 from __future__ import annotations
 
 import os
+import sqlite3
+from collections import Counter
+from contextlib import closing, contextmanager
+from threading import RLock
 from uuid import uuid4
 
 from family_agent.config import Settings
@@ -12,21 +16,153 @@ class SessionStore:
         self.settings = settings
         self.conn = connect(settings.state_path)
         init_state(self.conn)
+        self._lock = RLock()
+        self._active = Counter()
 
-    def create_chat(self, member_id: str, title: str = "Новый чат", agent_id: str = "general") -> dict:
+    def create_chat(
+        self,
+        member_id: str,
+        title: str = "Новый чат",
+        agent_id: str = "general",
+        folder_id: str = "",
+    ) -> dict:
+        from .providers import load
+
+        default = load(self.settings, member_id).default
         chat_id = f"cht-{uuid4().hex[:10]}"
-        self.conn.execute(
-            "INSERT INTO chats(id, member_id, title, agent_id) VALUES (?, ?, ?, ?)",
-            (chat_id, member_id, title, agent_id or "general"),
-        )
-        self.conn.commit()
+        with self._lock:
+            self._check_folder(member_id, folder_id)
+            self.conn.execute(
+                "INSERT INTO chats(id, member_id, title, agent_id, model, folder_id) VALUES (?, ?, ?, ?, ?, ?)",
+                (chat_id, member_id, title, agent_id or "general", default, folder_id),
+            )
+            self.conn.commit()
         return self.get_chat(member_id, chat_id)
+
+    @contextmanager
+    def turn(self, member_id, chat_id):
+        # Admission and deletion share a lock. Never hold it during a model call.
+        with self._lock:
+            chat_id = self.ensure_chat(member_id, chat_id)
+            self._active[chat_id] += 1
+        try:
+            yield chat_id
+        finally:
+            with self._lock:
+                self._active[chat_id] -= 1
+                if not self._active[chat_id]:
+                    del self._active[chat_id]
+
+    @contextmanager
+    def _transaction(self):
+        # The regular session connection is shared between request threads.
+        if isinstance(self.conn, sqlite3.Connection):
+            with closing(connect(self.settings.state_path)) as db, db:
+                db.execute("BEGIN IMMEDIATE")
+                yield db.execute
+        else:
+            from .services.storage import pool
+
+            with pool().connection() as db:
+                yield lambda sql, params: db.execute(sql.replace("?", "%s"), params)
+
+    def list_folders(self, member_id):
+        rows = self.conn.execute(
+            "SELECT id, name FROM chat_folders WHERE member_id=? ORDER BY name_key",
+            (member_id,),
+        )
+        return [dict(row) for row in rows.fetchall()]
+
+    def _check_folder(self, member_id, folder_id):
+        if (
+            folder_id
+            and not self.conn.execute(
+                "SELECT 1 FROM chat_folders WHERE member_id=? AND id=?",
+                (member_id, folder_id),
+            ).fetchone()
+        ):
+            raise KeyError("Папка не найдена")
+
+    def save_folder(self, member_id, name, folder_id=None):
+        name = name.strip()
+        if not name or not name.isprintable():
+            raise ValueError("Введите название папки")
+        with self._lock:
+            if folder_id:
+                self._check_folder(member_id, folder_id)
+            if any(
+                f["name"].casefold() == name.casefold() and f["id"] != folder_id
+                for f in self.list_folders(member_id)
+            ):
+                raise ValueError("Папка с таким названием уже есть")
+            if folder_id:
+                self.conn.execute(
+                    "UPDATE chat_folders SET name=?, name_key=? WHERE member_id=? AND id=?",
+                    (name, name.casefold(), member_id, folder_id),
+                )
+            else:
+                folder_id = "fld-" + uuid4().hex
+                self.conn.execute(
+                    "INSERT INTO chat_folders(id,member_id,name,name_key) VALUES (?,?,?,?)",
+                    (folder_id, member_id, name, name.casefold()),
+                )
+            self.conn.commit()
+        return {"id": folder_id, "name": name}
+
+    def move_chat(self, member_id, chat_id, folder_id):
+        with self._lock:
+            self.get_chat(member_id, chat_id)
+            self._check_folder(member_id, folder_id)
+            self.conn.execute(
+                "UPDATE chats SET folder_id=? WHERE member_id=? AND id=?",
+                (folder_id, member_id, chat_id),
+            )
+            self.conn.commit()
+
+    def delete_folder(self, member_id, folder_id):
+        with self._lock, self._transaction() as execute:
+            args = (member_id, folder_id)
+            if not execute(
+                "DELETE FROM chat_folders WHERE member_id=? AND id=?", args
+            ).rowcount:
+                raise KeyError("Папка не найдена")
+            execute(
+                "UPDATE chats SET folder_id='' WHERE member_id=? AND folder_id=?", args
+            )
+
+    def delete_chat(self, member_id, chat_id):
+        with self._lock, self._transaction() as execute:
+            args = (member_id, chat_id)
+            if not execute(
+                "SELECT 1 FROM chats WHERE member_id=? AND id=?", args
+            ).fetchone():
+                raise KeyError("Чат не найден")
+            if (
+                self._active[chat_id]
+                or execute(
+                    "SELECT 1 FROM agent_runs WHERE member_id=? AND chat_id=? AND status='running'",
+                    args,
+                ).fetchone()
+            ):
+                raise ValueError("Дождитесь завершения ответа агента")
+            execute("DELETE FROM messages WHERE member_id=? AND chat_id=?", args)
+            execute("DELETE FROM agent_runs WHERE member_id=? AND chat_id=?", args)
+            execute("DELETE FROM pending_files WHERE member_id=? AND chat_id=?", args)
+            execute("DELETE FROM chat_summaries WHERE chat_id=?", (chat_id,))
+            if chat_id == "cht-legacy-" + member_id:
+                execute("DELETE FROM summaries WHERE member_id=?", (member_id,))
+            if not isinstance(self.conn, sqlite3.Connection):
+                execute(
+                    "DELETE FROM uploads WHERE member_id=? AND result->>'chat_id'=?",
+                    args,
+                )
+            execute("DELETE FROM chats WHERE member_id=? AND id=?", args)
 
     def list_chats(self, member_id: str, agent_id: str | None = None) -> list[dict]:
         if agent_id:
             rows = self.conn.execute(
                 """
-                SELECT id, member_id, title, created_at, updated_at, agent_id, web_search
+                SELECT id, member_id, title, created_at, updated_at, agent_id, web_search, model, folder_id
                 FROM chats
                 WHERE member_id = ? AND agent_id = ?
                 ORDER BY updated_at DESC, created_at DESC
@@ -36,7 +172,7 @@ class SessionStore:
         else:
             rows = self.conn.execute(
                 """
-                SELECT id, member_id, title, created_at, updated_at, agent_id, web_search
+                SELECT id, member_id, title, created_at, updated_at, agent_id, web_search, model, folder_id
                 FROM chats
                 WHERE member_id = ?
                 ORDER BY updated_at DESC, created_at DESC
@@ -60,7 +196,7 @@ class SessionStore:
 
     def get_chat(self, member_id: str, chat_id: str) -> dict:
         row = self.conn.execute(
-            "SELECT id, member_id, title, created_at, updated_at, agent_id, web_search FROM chats WHERE id = ?",
+            "SELECT id, member_id, title, created_at, updated_at, agent_id, web_search, model, folder_id FROM chats WHERE id = ?",
             (chat_id,),
         ).fetchone()
         if not row or row["member_id"] != member_id:
@@ -100,6 +236,15 @@ class SessionStore:
         )
         self.conn.commit()
         return agent_id
+
+    def set_model(self, member_id: str, chat_id: str, model: str) -> dict:
+        self.get_chat(member_id, chat_id)
+        self.conn.execute(
+            "UPDATE chats SET model = ? WHERE id = ? AND member_id = ?",
+            (model, chat_id, member_id),
+        )
+        self.conn.commit()
+        return self.get_chat(member_id, chat_id)
 
     def set_web_search(self, member_id: str, chat_id: str, enabled: bool) -> dict:
         chat = self.get_chat(member_id, chat_id)
@@ -246,10 +391,10 @@ class SessionStore:
             self.conn.commit()
         return [dict(row) for row in rows]
 
-    def add_pending_file(self, file_id: str, member_id: str, path: str, filename: str) -> None:
+    def add_pending_file(self, file_id: str, member_id: str, path: str, filename: str, chat_id: str) -> None:
         self.conn.execute(
-            "INSERT INTO pending_files(id, member_id, path, filename) VALUES (?, ?, ?, ?)",
-            (file_id, member_id, path, filename),
+            "INSERT INTO pending_files(id, member_id, path, filename, chat_id) VALUES (?, ?, ?, ?, ?)",
+            (file_id, member_id, path, filename, chat_id),
         )
         self.conn.commit()
 

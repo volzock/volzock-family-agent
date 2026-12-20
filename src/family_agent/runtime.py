@@ -143,8 +143,9 @@ class AgentRuntime:
         child.context.mcp = child.mcp
         return child
 
-    def reply(self, *args, **kwargs):
-        return self._isolated()._reply(*args, **kwargs)
+    def reply(self, member_id, text, auto_approve=False, chat_id=None, *args, **kwargs):
+        with self.sessions.turn(member_id, chat_id) as current:
+            return self._isolated()._reply(member_id, text, auto_approve, current, *args, **kwargs)
 
     def _reply(
         self,
@@ -200,7 +201,7 @@ class AgentRuntime:
         if agent.mode == "subagent" or agent.hidden:
             raise ValueError("Недоступный основной агент")
         self.tools.web_enabled = web_enabled
-        self._use_model(agent)
+        self._use_model(member_id, chat.get("model") or agent.model)
         self.run = Run(self.runs, member_id, chat_id, agent_id, text, self.model_name)
         try:
             self.sessions.compact_if_needed(member_id, self.model, chat_id)
@@ -226,7 +227,7 @@ class AgentRuntime:
         files = []
         for item in result.outbound_files:
             file_id = uuid4().hex[:10]
-            self.sessions.add_pending_file(file_id, member_id, item["path"], item["name"])
+            self.sessions.add_pending_file(file_id, member_id, item["path"], item["name"], chat_id)
             files.append({"id": file_id, "name": item["name"], "url": f"/api/files/{file_id}"})
         answer = result.answer
         if pending_digest:
@@ -286,6 +287,10 @@ class AgentRuntime:
 
     def _handle_agent_command(self, member_id: str, text: str) -> str | None:
         stripped = text.strip()
+        if stripped == "/model" or stripped.startswith("/model "):
+            from .providers import model_command
+
+            return model_command(self, member_id, self.chat_id, stripped[6:].strip())
         if stripped in {"/agents", "/agent"}:
             lines = []
             current = self.sessions.get_chat(member_id, self.chat_id)["agent_id"]
@@ -334,11 +339,22 @@ class AgentRuntime:
             raise ValueError("Этого агента нельзя выбрать основным")
         return self.sessions.switch(member, chat_id, name)
 
-    def _use_model(self, spec):
-        self.model_name = spec.model or getattr(self, "model_name", self.settings.openai_model)
-        if isinstance(self.model, OpenAIChat):
+    def _use_model(self, member_id, selection):
+        from .providers import resolve
+
+        if selection or not hasattr(self, "model_name"):
+            provider, model = resolve(self.settings, member_id, selection)
+            self.model_name = f"{provider.name}/{model}" if provider else model
+            if isinstance(self.model, OpenAIChat):
+                self.model = copy(self.model)
+                self.model.provider = provider
+                self.model.model = (
+                    model if provider or selection.startswith("@app/") else model.removeprefix("openai/")
+                )
+        elif isinstance(self.model, OpenAIChat):
+            # Inherit the parent's exact connection with a separate token counter.
             self.model = copy(self.model)
-            self.model.model = self.model_name.removeprefix("openai/")
+        if isinstance(self.model, OpenAIChat):
             self.model.tokens = 0
             self.loop.model = self.model
 
@@ -448,7 +464,7 @@ class AgentRuntime:
             return {"agent": key, "status": "busy"}, []
         try:
             child = self._isolated()
-            child._use_model(spec)
+            child._use_model(member_id, spec.model)
             run = child.run = Run(
                 self.runs, member_id, self.run.chat, key, prompt, child.model_name, self.run, session
             )

@@ -1,0 +1,66 @@
+.model-settings,
+.model-form {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  margin: 12px 0 24px;
+}
+.model-settings label,
+.model-form label:not(.row) {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+.model-service {
+  display: flex;
+  align-items: center;
+  text-align: left;
+  gap: 12px;
+  padding: 12px;
+  width: 100%;
+  border-radius: 8px;
+}
+.model-service > div {
+  flex: 1;
+  min-width: 0;
+}
+.model-service small {
+  display: block;
+  margin-top: 3px;
+}
+.model-service svg {
+  color: var(--accent);
+}
+.model-trigger {
+  min-width: 0;
+  color: var(--dim);
+  gap: 5px;
+}
+.model-trigger span {
+  max-width: 145px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.model-trigger svg:last-child {
+  width: 14px;
+}
+@media (max-width: 800px) {
+  .model-trigger {
+    padding-inline: 6px;
+  }
+  .model-trigger span {
+    max-width: 72px;
+  }
+  .model-trigger svg:last-child {
+    display: none;
+  }
+}
+@media (max-width: 425px) {
+  .composer .model-trigger span {
+    max-width: 47px;
+  }
+  .composer .model-trigger svg:first-child {
+    display: none;
+  }
+}

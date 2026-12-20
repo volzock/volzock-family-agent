@@ -10,6 +10,8 @@ from typing import Any
 
 import yaml
 
+from .config_io import atomic_write, read_config
+
 FRONTMATTER = re.compile(r"^---\n(.*?)\n---\n?(.*)$", re.S)
 AGENT_ID = re.compile(r"^[a-z][a-z0-9_-]{0,40}$")
 
@@ -248,15 +250,22 @@ def load_markdown_agents(folder: Path, owner: str) -> dict[str, AgentSpec]:
     if not folder.exists():
         return found
     for path in sorted(folder.rglob("*.md")):
-        raw = path.read_text(encoding="utf-8")
-        if owner == "family" and hashlib.sha256(raw.encode()).hexdigest() == LEGACY_PRESETS.get(path.name):
+        if path.is_symlink():
             continue
-        meta, body = parse_frontmatter(raw)
-        agent_id = str(meta.get("name") or path.stem)
-        spec = spec_from_mapping(
-            agent_id, {**meta, "system": body or meta.get("system") or ""}, owner, str(path)
-        )
-        found[agent_id] = spec
+
+        def parse(raw):
+            if owner == "family" and hashlib.sha256(raw.encode()).hexdigest() == LEGACY_PRESETS.get(path.name):
+                return None
+            if not raw.strip() or (raw.startswith("---") and not FRONTMATTER.match(raw)):
+                raise ValueError("Неполный файл агента")
+            meta, body = parse_frontmatter(raw)
+            agent_id = str(meta.get("name") or path.stem)
+            return spec_from_mapping(
+                agent_id, {**meta, "system": body or meta.get("system") or ""}, owner, str(path)
+            )
+        spec = read_config(path, parse)
+        if spec:
+            found[spec.id] = spec
     return found
 
 
@@ -298,7 +307,7 @@ def save_agent(folder: Path, spec: AgentSpec) -> Path:
         raise ValueError("Имя агента: латиница, цифры, дефис")
     folder.mkdir(parents=True, exist_ok=True)
     path = folder / f"{spec.id}.md"
-    path.write_text(render_markdown(spec), encoding="utf-8")
+    atomic_write(path, render_markdown(spec))
     return path
 
 
@@ -313,5 +322,5 @@ def ensure_config(path: Path) -> dict[str, Any]:
     raw.setdefault("mcp", {}).setdefault("servers", {})
     raw.setdefault("skills", ["./skills"])
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(raw, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    atomic_write(path, json.dumps(raw, ensure_ascii=False, indent=2) + "\n")
     return raw

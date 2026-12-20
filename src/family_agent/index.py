@@ -15,6 +15,10 @@ class MemoryIndex:
         self.conn.execute("DELETE FROM memory_fts")
         self.conn.commit()
 
+    def remove_file(self, rel: str) -> None:
+        self.conn.execute("DELETE FROM memory_fts WHERE path = ?", (rel,))
+        self.conn.commit()
+
     def upsert_file(self, path: Path, rel: str, visibility: str, owner: str | None) -> None:
         body = path.read_text(encoding="utf-8") if path.exists() else ""
         self.upsert_text(rel, visibility, owner, path.stem, body)

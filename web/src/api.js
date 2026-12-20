@@ -32,7 +32,26 @@ async function request(path, options = {}) {
 
 const write = (path, method, body) =>
   request(path, { method, body: JSON.stringify(body) });
+const workspace = "/api/workspace";
+const fileUrl = ({ path, revision }) =>
+  workspace + "/content?" + new URLSearchParams({ path, revision });
 export const api = {
+  files: (since, signal) =>
+    request(workspace + "?" + new URLSearchParams({ since }), { signal }),
+  fileUrl,
+  fileContent: (item, signal) =>
+    request(fileUrl(item), { signal }).then((response) =>
+      response.arrayBuffer(),
+    ),
+  changeFile: (body) => write(workspace, "POST", body),
+  uploadFile: (folder, file) => {
+    const body = new FormData();
+    body.append("file", file);
+    return request(workspace + "/upload?" + new URLSearchParams({ folder }), {
+      method: "POST",
+      body,
+    });
+  },
   editProfile: (body) => write("/api/me", "PATCH", body),
   accounts: () => request("/api/admin/users"),
   saveAccount: (id, body) =>
@@ -77,12 +96,28 @@ export const api = {
       body: JSON.stringify({ member_id, pin }),
     }),
   me: () => request("/api/me"),
+  configFiles: (revision) =>
+    request("/api/config-files?revision=" + encodeURIComponent(revision)),
+  readConfig: (key) =>
+    request("/api/config-files/source?key=" + encodeURIComponent(key)),
+  saveConfig: (key, body) =>
+    write(
+      "/api/config-files/source?key=" + encodeURIComponent(key),
+      "PATCH",
+      body,
+    ),
   extensions: () => request("/api/extensions"),
   addExtension: (kind, body) => write("/api/extensions/" + kind, "POST", body),
   removeExtension: (kind, id) =>
     write("/api/extensions/" + kind + "/" + encodeURIComponent(id), "DELETE"),
   previewAgent: (id, source) =>
     write(`/api/agents/${encodeURIComponent(id)}/preview`, "POST", { source }),
+  providers: () => request("/api/providers"),
+  saveProvider: (body) => write("/api/providers", "POST", body),
+  discoverModels: (body) => write("/api/providers/models", "POST", body),
+  deleteProvider: (id) =>
+    request("/api/providers/" + encodeURIComponent(id), { method: "DELETE" }),
+  defaultModel: (value) => write("/api/providers", "PATCH", { default: value }),
   agents: () => request("/api/agents"),
   addAgent: (payload) =>
     request("/api/agents", { method: "POST", body: JSON.stringify(payload) }),
@@ -102,10 +137,23 @@ export const api = {
         ? `/api/chats?agent_id=${encodeURIComponent(agentId)}`
         : "/api/chats",
     ),
-  createChat: (agentId) =>
+  chatFolders: () => request("/api/chat-folders"),
+  saveChatFolder: (id, name) =>
+    write(
+      id ? "/api/chat-folders/" + encodeURIComponent(id) : "/api/chat-folders",
+      id ? "PATCH" : "POST",
+      { name },
+    ),
+  deleteChatFolder: (id) =>
+    request("/api/chat-folders/" + encodeURIComponent(id), {
+      method: "DELETE",
+    }),
+  deleteChat: (id) =>
+    request("/api/chats/" + encodeURIComponent(id), { method: "DELETE" }),
+  createChat: (agentId, folder_id = "") =>
     request("/api/chats", {
       method: "POST",
-      body: JSON.stringify({ agent_id: agentId || null }),
+      body: JSON.stringify({ agent_id: agentId || null, folder_id }),
     }),
   patchChat: (chatId, payload) =>
     request(`/api/chats/${chatId}`, {

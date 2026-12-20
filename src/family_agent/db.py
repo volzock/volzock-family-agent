@@ -23,6 +23,10 @@ def init_state(conn: sqlite3.Connection) -> None:
         return
     conn.executescript(
         """
+        CREATE TABLE IF NOT EXISTS chat_folders (
+            id TEXT PRIMARY KEY, member_id TEXT NOT NULL, name TEXT NOT NULL,
+            name_key TEXT NOT NULL, UNIQUE(member_id, name_key)
+        );
         CREATE TABLE IF NOT EXISTS chats (
             id TEXT PRIMARY KEY,
             member_id TEXT NOT NULL,
@@ -104,8 +108,14 @@ def migrate_state(conn: sqlite3.Connection) -> None:
     if "chats" in {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}:
         if "agent_id" not in _columns(conn, "chats"):
             conn.execute("ALTER TABLE chats ADD COLUMN agent_id TEXT NOT NULL DEFAULT 'family'")
+        if "folder_id" not in _columns(conn, "chats"):
+            conn.execute("ALTER TABLE chats ADD COLUMN folder_id TEXT NOT NULL DEFAULT ''")
+        if "model" not in _columns(conn, "chats"):
+            conn.execute("ALTER TABLE chats ADD COLUMN model TEXT NOT NULL DEFAULT ''")
         if "web_search" not in _columns(conn, "chats"):
             conn.execute("ALTER TABLE chats ADD COLUMN web_search INTEGER NOT NULL DEFAULT 1")
+    if "chat_id" not in _columns(conn, "pending_files"):
+        conn.execute("ALTER TABLE pending_files ADD COLUMN chat_id TEXT")
     if "chat_id" not in _columns(conn, "messages"):
         conn.execute("ALTER TABLE messages ADD COLUMN chat_id TEXT")
     members = [

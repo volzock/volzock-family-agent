@@ -1,6 +1,7 @@
+import { choices, ModelPicker } from "./Models";
 import Extensions from "./Extensions";
 import { Admin, ProfileEditor } from "./Accounts";
-import { useEffect, useState, useRef } from "react";
+import { lazy, Suspense, useEffect, useState, useRef } from "react";
 import { api } from "./api.js";
 import TaskBoard from "./TaskBoard.jsx";
 import Lists from "./Lists";
@@ -19,6 +20,8 @@ import {
 import { Brand, Navigation, Panel, useDismiss } from "./Ui";
 import Today from "./Today";
 import Thread from "./Thread";
+
+const Files = lazy(() => import("./Files"));
 
 const EMPTY_DRAFT = {
   id: "",
@@ -48,6 +51,7 @@ export default function App() {
   const [error, setError] = useState("");
   const [messages, setMessages] = useState([]);
   const [runs, setRuns] = useState([]);
+  const [folders, setFolders] = useState([]);
   const [chats, setChats] = useState([]);
   const [chatId, setChatId] = useState("");
   const [text, setText] = useState("");
@@ -57,10 +61,14 @@ export default function App() {
   const [tasks, setTasks] = useState([]);
   const [epics, setEpics] = useState([]);
   const [mine, setMine] = useState(false);
+  const [visitedFiles, setVisitedFiles] = useState(false);
   const [tab, setTab] = useState("today");
   const [agents, setAgents] = useState([]);
   const [agentId, setAgentId] = useState("");
+  const [pack, setPack] = useState({ providers: [], default: "" });
   const [catalog, setCatalog] = useState({ skills: [], mcp: [], tools: [] });
+  const [config, setConfig] = useState({ files: [], revision: "" });
+  const [reloadId, reloadConfig] = useState(0);
   const [adding, setAdding] = useState(false);
   const [editingId, setEditingId] = useState("");
   const [agentMenu, setAgentMenu] = useState(false);
@@ -87,6 +95,7 @@ export default function App() {
         "tasks",
         "calendar",
         ...(me.services ? ["lists"] : []),
+        "files",
       ][Number(e.code.replace("Digit", "")) - 1];
       if (e.shiftKey && target) {
         e.preventDefault();
@@ -122,6 +131,7 @@ export default function App() {
   function go(id) {
     setHistory(false);
     setAgentMenu(false);
+    if (id === "files") setVisitedFiles(true);
     setTab(id);
   }
   function fill(value) {
@@ -134,8 +144,8 @@ export default function App() {
     setText("");
     await refreshAll(id);
   }
-  async function newChat() {
-    const chat = await api.createChat(agentId);
+  async function newChat(folderId = "") {
+    const chat = await api.createChat(agentId, folderId);
     await open(chat.id);
   }
 
@@ -178,21 +188,73 @@ export default function App() {
     return () => clearInterval(timer);
   }, [me, mine]);
 
+  useEffect(() => {
+    if (!me) return;
+    let stopped = false,
+      polling = false,
+      revision = "";
+    async function check() {
+      if (stopped || polling || document.hidden) return;
+      polling = true;
+      try {
+        const update = await api.configFiles(revision);
+        if (stopped) return;
+        if (!update.files) {
+          setConfig((c) => (c.error ? { ...c, error: "" } : c));
+          return;
+        }
+        setConfig(update);
+        const pack = await api.agents();
+        if (stopped) return;
+        revision = update.revision;
+        setAgents(pack.agents);
+        setAgentId((id) =>
+          pack.agents.some((a) => a.primary && a.id === id)
+            ? id
+            : pack.default_agent,
+        );
+        setCatalog(pack);
+      } catch (e) {
+        if (!stopped)
+          setConfig((c) => ({
+            ...c,
+            error: "Обновление конфигурации не удалось. Проверьте файлы.",
+          }));
+      } finally {
+        polling = false;
+      }
+    }
+    check();
+    const timer = setInterval(check, 3000);
+    document.addEventListener("visibilitychange", check);
+    return () => {
+      stopped = true;
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", check);
+    };
+  }, [me, reloadId]);
+
   async function refreshAll(nextChatId = chatId) {
     const version = ++request.current;
-    const [agentPack, taskList, epicList, pending, requests] =
+    const [agentPack, taskList, epicList, pending, requests, providers] =
       await Promise.all([
         api.agents(),
         api.tasks(mine),
         api.epics(),
         api.hitl(),
         api.calendarRequests(),
+        api.providers(),
       ]);
-    const chatList = await api.chats();
+    const [chatList, folderList] = await Promise.all([
+      api.chats(),
+      api.chatFolders(),
+    ]);
     if (version !== request.current) return;
+    const storageKey = "family.chat." + me.id;
+    const preferred = nextChatId || sessionStorage.getItem(storageKey);
     const activeId =
-      nextChatId && chatList.some((chat) => chat.id === nextChatId)
-        ? nextChatId
+      preferred && chatList.some((chat) => chat.id === preferred)
+        ? preferred
         : chatList[0]?.id || "";
     const activeChat = chatList.find((chat) => chat.id === activeId);
     const [transcript, nextRuns] = activeId
@@ -200,6 +262,7 @@ export default function App() {
       : [{ messages: [] }, []];
     const history = transcript.messages;
     if (version !== request.current) return;
+    setPack(providers);
     setAgents(agentPack.agents || []);
     const selected = agentPack.agents.find(
       (a) => a.primary && a.id === activeChat?.agent_id,
@@ -213,7 +276,9 @@ export default function App() {
       mcp: agentPack.mcp || [],
       tools: agentPack.tools || [],
     });
+    setFolders(folderList);
     setChats(chatList);
+    sessionStorage.setItem(storageKey, activeId);
     setChatId(activeId);
     setMessages(history);
     setWebSearch(activeChat ? Boolean(activeChat.web_search) : true);
@@ -238,7 +303,7 @@ export default function App() {
   }
 
   useEffect(() => {
-    if (!chatId || tab !== "chat" || !me) return;
+    if (!chatId || !["chat", "files"].includes(tab) || !me) return;
     let stopped = false;
     const poll = async () => {
       try {
@@ -274,9 +339,10 @@ export default function App() {
         webSearch,
         continuation?.session,
       );
-      setText("");
+      if (!continuation?.workspace) setText("");
       await refreshAll(reply.chat_id || chatId);
       attachFiles(reply);
+      return true;
     } catch (err) {
       setError(String(err.message || err));
     } finally {
@@ -356,6 +422,7 @@ export default function App() {
       setAdding(false);
       setEditingId("");
       setDraft(EMPTY_DRAFT);
+      reloadConfig((v) => v + 1);
       notify(editingId ? "Агент обновлён" : "Агент добавлен");
     } catch (err) {
       setError(String(err.message || err));
@@ -424,6 +491,20 @@ export default function App() {
       </main>
     );
   const currentAgent = agents.find((agent) => agent.id === agentId);
+  const modelPicker = (
+    <ModelPicker
+      key={chatId}
+      {...{ pack, setPack, notify }}
+      base={catalog.model}
+      selected={chats.find((c) => c.id === chatId)?.model || ""}
+      agentModel={currentAgent?.model}
+      disabled={busy || !chatId}
+      choose={async (model) => {
+        const updated = await api.patchChat(chatId, { model });
+        setChats((prev) => prev.map((c) => (c.id === chatId ? updated : c)));
+      }}
+    />
+  );
   const primaryAgents = agents.filter((agent) => agent.mode !== "subagent");
   const subagents = agents.filter(
     (agent) => agent.mode === "subagent" || agent.mode === "all",
@@ -489,11 +570,21 @@ export default function App() {
             <label>
               Модель
               <input
+                list="known-models"
                 value={draft.model}
                 placeholder="Наследовать"
                 onChange={(e) => setDraft({ ...draft, model: e.target.value })}
               />
             </label>
+            <datalist id="known-models">
+              {choices(pack, catalog.model)
+                .filter((row) => draft.scope === "personal" || !row.url)
+                .map((row) => (
+                  <option value={row.value} key={row.value}>
+                    {row.provider} · {row.name}
+                  </option>
+                ))}
+            </datalist>
             <label>
               Лимит шагов
               <input
@@ -663,6 +754,16 @@ export default function App() {
         </Panel>
       ) : null}
       <Navigation
+        folders={folders}
+        refreshHistory={async (removed) => {
+          if (removed === chatId) {
+            setText("");
+            setMessages([]);
+            setRuns([]);
+            setChatId("");
+          }
+          await refreshAll(removed === chatId ? "" : chatId);
+        }}
         editProfile={() => setEditing(true)}
         {...{
           me,
@@ -776,11 +877,34 @@ export default function App() {
           </section>
         ))}
 
-        {tab === "extensions" ? (
+        {visitedFiles && (
+          <Suspense fallback={tab === "files" ? <p>Открываем файлы…</p> : null}>
+            <Files
+              key={me.id}
+              visible={tab === "files"}
+              modelPicker={modelPicker}
+              {...{
+                dark,
+                agentId,
+                messages,
+                busy,
+                notify,
+                me,
+                runs,
+                send,
+                chatId,
+              }}
+            />
+          </Suspense>
+        )}
+        {tab === "files" ? null : tab === "extensions" ? (
           <Extensions
+            pack={pack}
+            setPack={setPack}
             {...{
               notify,
-              setCatalog,
+              config,
+              reloadConfig,
               agents,
               me,
               startEdit,
@@ -931,6 +1055,7 @@ export default function App() {
                   </div>
                 ) : null}
               </div>
+              {modelPicker}
               <button
                 type="button"
                 aria-label="Поиск в интернете"

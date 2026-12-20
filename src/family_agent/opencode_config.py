@@ -8,6 +8,9 @@ from typing import Any
 
 from dotenv import dotenv_values
 
+from .agents import spec_from_mapping
+from .config_io import read_config
+
 ENV_REF = re.compile(r"\{env:([A-Z0-9_]+)\}")
 
 
@@ -20,6 +23,7 @@ def load_env_file(path: Path) -> dict[str, str]:
 
 def subst(value: Any, env: dict[str, str]) -> Any:
     if isinstance(value, str):
+
         def repl(match: re.Match[str]) -> str:
             key = match.group(1)
             return env.get(key) or os.environ.get(key, "")
@@ -33,10 +37,20 @@ def subst(value: Any, env: dict[str, str]) -> Any:
 
 
 def load_opencode(path: Path, env: dict[str, str]) -> dict[str, Any]:
-    if not path.exists():
-        return {"default_agent": "family", "agents": {}, "mcp": {"servers": {}}, "skills": []}
-    raw = json.loads(path.read_text(encoding="utf-8"))
-    return subst(raw, env)
+    def parse(text):
+        raw = json.loads(text)
+        for key, agent in (raw.get("agents") or {}).items():
+            spec_from_mapping(key, agent or {}, "family")
+        servers = (raw.get("mcp") or {}).get("servers") or {}
+        if not all(isinstance(s, dict) for s in servers.values()):
+            raise ValueError("Неверный формат MCP")
+        if not isinstance(raw.get("skills", []), list) or not all(
+            isinstance(v, str) for v in raw.get("skills", [])
+        ):
+            raise ValueError("Неверный формат навыков")
+        return raw
+
+    return subst(read_config(path, parse, {}), env)
 
 
 def skill_roots(config: dict[str, Any], base: Path) -> list[Path]:

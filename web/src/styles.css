@@ -1697,3 +1697,24 @@ header .notice-button ~ .mobile[title] {
 .run-card input { flex: 1 1 155px; min-width: 0; }
 .agent-form code { display: block; overflow-wrap: anywhere; }
 .agent-form details textarea { width: 100%; }
+.source-list, .source-editor {
+  display: grid;
+  gap: 16px;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+}
+.source-list h2 { font-size: 15px; margin: 8px 0; }
+.source-list button {
+  width: 100%; text-align: left; padding: 12px 8px; justify-content: flex-start;
+  border-bottom: 1px solid var(--line); border-radius: 0;
+}
+.source-list button span, .source-editor strong { overflow-wrap: anywhere; min-width: 0; }
+.source-list small { margin-left:auto; }
+.source-list small, .source-editor small {color:var(--dim);}
+dialog:has(.source-editor) { width:min(760px,100vw); }
+.source-editor textarea {
+  width: 100%; min-height: 42dvh; resize: vertical; font: 13px/1.6 ui-monospace, monospace;
+  tab-size: 2; background:var(--side); color:var(--fg);
+}
+.source-editor .row { flex-wrap:wrap; }
+.source-editor [role="alert"] { color:var(--danger); }

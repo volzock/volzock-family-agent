@@ -13,11 +13,13 @@ from family_agent.filesystem import FamilyFilesystem
 from family_agent.identity import IdentityStore
 from family_agent.mcp_client import McpHub, run_async
 from family_agent.memory import MemoryStore
-from family_agent.shares import ShareStore
 from family_agent.runs import public_query
+from family_agent.shares import ShareStore
 from family_agent.shopping import ShoppingList
 from family_agent.tasks import TaskStore
 from family_agent.web_search import WebToolkit
+
+from .config_io import atomic_write
 
 
 class ToolError(Exception):
@@ -395,7 +397,7 @@ class ToolBelt:
         body = str(args.get("body") or "")
         dest = self.settings.users_dir / member_id / "skills" / skill_id / "SKILL.md"
         dest.parent.mkdir(parents=True, exist_ok=True)
-        dest.write_text(body, encoding="utf-8")
+        atomic_write(dest, body)
         return f"навык {skill_id} сохранён"
 
     def tool_add_mcp_server(self, member_id: str, args: dict) -> str:
@@ -405,7 +407,7 @@ class ToolBelt:
         name = str(args["name"])
         spec = {k: v for k, v in args.items() if k != "name"}
         servers[name] = spec
-        path.write_text(json.dumps(raw, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        atomic_write(path, json.dumps(raw, ensure_ascii=False, indent=2) + "\n")
         return f"MCP {name} записан в личный конфиг"
 
     def tool_share_capability(self, member_id: str, args: dict) -> str:

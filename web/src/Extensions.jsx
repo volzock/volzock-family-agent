@@ -1,5 +1,7 @@
+import { Providers, displayModel } from "./Models";
 import { useEffect, useState } from "react";
 import {
+  FileCode2,
   Bot,
   Cpu,
   Pencil,
@@ -9,6 +11,7 @@ import {
   Trash2,
   Upload,
 } from "lucide-react";
+import ConfigFiles, { SourceEditor } from "./ConfigFiles";
 import { Panel } from "./Ui";
 import { api } from "./api";
 
@@ -184,14 +187,18 @@ function ExtensionForm({ kind, remove, close, changed }) {
 
 export default function Extensions({
   notify,
-  setCatalog,
+  config,
+  reloadConfig,
   agents,
   me,
   startEdit,
   startAdd,
   canEdit,
   catalog,
+  pack,
+  setPack,
 }) {
+  const [source, edit] = useState(null);
   const [kind, setKind] = useState("agents");
   const [data, setData] = useState(null);
   const [error, setError] = useState("");
@@ -199,17 +206,11 @@ export default function Extensions({
   const [version, setVersion] = useState(0);
   useEffect(() => {
     let stopped = false;
-    Promise.all([api.extensions(), api.agents()])
-      .then(([list, catalog]) => {
+    api
+      .extensions()
+      .then((list) => {
         if (stopped) return;
         setData(list);
-        setCatalog({
-          model: catalog.model,
-          presets: catalog.presets,
-          skills: catalog.skills,
-          mcp: catalog.mcp,
-          tools: catalog.tools,
-        });
         setError("");
       })
       .catch((e) => {
@@ -218,9 +219,24 @@ export default function Extensions({
     return () => {
       stopped = true;
     };
-  }, [version, setCatalog]);
+  }, [version, config.revision]);
   const remote = kind === "mcp",
     Icon = remote ? Cable : BookOpen;
+  function agentFile(agent) {
+    if (!canEdit(agent, me)) return;
+    const scope = agent.owner === me.id ? "me" : "family";
+    const name = "agents/" + agent.id + ".md";
+    return (
+      config.files.find((f) => f.scope === scope && f.name === name) ||
+      config.files.find((f) => f.scope === "preset" && f.name === name)
+    );
+  }
+  function entryFile(item) {
+    const name = remote
+      ? "extensions/mcp/" + item.id + ".json"
+      : "extensions/skills/" + item.id + "/SKILL.md";
+    return config.files.find((f) => f.scope === "me" && f.name === name);
+  }
   return (
     <section className="accounts extensions">
       <div>
@@ -256,9 +272,22 @@ export default function Extensions({
           <BookOpen />
           Навыки
         </button>
+        <button
+          aria-pressed={kind === "files"}
+          onClick={() => setKind("files")}
+        >
+          <FileCode2 />
+          Конфигурации
+        </button>
       </div>
-      {kind === "agents" || kind === "models" ? (
+      {config.error && <div role="alert">{config.error}</div>}
+      {kind === "files" ? (
+        <ConfigFiles files={config.files} edit={edit} />
+      ) : kind === "agents" || kind === "models" ? (
         <>
+          {kind === "models" && (
+            <Providers {...{ pack, setPack, notify }} base={catalog.model} />
+          )}
           <div className="account-bar">
             <h2>{kind === "agents" ? "Исполнители" : "Модели агентов"}</h2>
             {kind === "agents" && (
@@ -283,7 +312,9 @@ export default function Extensions({
                   <small>
                     {kind === "agents"
                       ? a.description
-                      : a.model || "Наследовать"}
+                      : a.model
+                        ? displayModel(a.model, pack, catalog.model)
+                        : "Наследовать"}
                   </small>
                   <small>
                     {
@@ -302,6 +333,14 @@ export default function Extensions({
                   </small>
                 </div>
               </div>
+              {kind === "agents" && agentFile(a) && (
+                <button
+                  aria-label={"Открыть файл " + a.id}
+                  onClick={() => edit(agentFile(a))}
+                >
+                  <FileCode2 />
+                </button>
+              )}
               {canEdit(a, me) && (
                 <button
                   aria-label={"Настроить " + a.id}
@@ -360,6 +399,14 @@ export default function Extensions({
                     )}
                   </div>
                 </div>
+                {entryFile(item) && (
+                  <button
+                    aria-label={"Изменить файл " + item.id}
+                    onClick={() => edit(entryFile(item))}
+                  >
+                    <Pencil />
+                  </button>
+                )}
                 <button
                   title={"Удалить " + item.id}
                   onClick={() => setDialog({ remove: item })}
@@ -377,6 +424,18 @@ export default function Extensions({
           )}
         </>
       )}
+      {source && (
+        <SourceEditor
+          file={source}
+          files={config.files}
+          close={() => edit(null)}
+          changed={() => {
+            edit(null);
+            reloadConfig((v) => v + 1);
+            notify("Файл сохранён");
+          }}
+        />
+      )}
       {dialog && (
         <ExtensionForm
           kind={kind}
@@ -387,6 +446,7 @@ export default function Extensions({
               dialog.remove ? "Расширение удалено" : "Расширение добавлено",
             );
             setDialog(null);
+            reloadConfig((v) => v + 1);
             setVersion((v) => v + 1);
           }}
         />

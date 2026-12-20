@@ -4,6 +4,8 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
+from .config_io import read_config
+
 FRONTMATTER = re.compile(r"^---\n(.*?)\n---\n(.*)$", re.S)
 
 
@@ -19,7 +21,10 @@ class Skill:
 
 
 def parse_skill(path: Path, owner: str) -> Skill | None:
-    text = path.read_text(encoding="utf-8")
+    return read_config(path, lambda text: _parse(path, owner, text))
+
+
+def _parse(path, owner, text):
     name = path.parent.name if path.name == "SKILL.md" else path.stem
     description = ""
     body = text
@@ -34,7 +39,7 @@ def parse_skill(path: Path, owner: str) -> Skill | None:
         name = meta.get("name") or name
         description = meta.get("description") or ""
     if not description:
-        return None
+        raise ValueError("Нет описания навыка")
     skill_id = path.parent.name if path.name == "SKILL.md" else path.stem
     supporting = []
     if path.name == "SKILL.md":
@@ -59,6 +64,8 @@ def discover_skills(roots: list[tuple[str, Path]]) -> dict[str, Skill]:
             continue
         for path in root.rglob("*"):
             if path.name == "SKILL.md" or (path.suffix == ".md" and path.parent == root):
+                if path.is_symlink():
+                    continue
                 skill = parse_skill(path, owner)
                 if skill:
                     found[f"{owner}:{skill.id}" if owner != "family" else skill.id] = skill

@@ -1,7 +1,9 @@
+import ChatHistory from "./ChatHistory";
 import { useEffect, useRef, useState } from "react";
 import {
   X,
   HouseHeart,
+  FolderOpen,
   UserRound,
   Camera,
   Blocks,
@@ -49,7 +51,10 @@ export function Panel({ title, close, children }) {
     <dialog
       ref={ref}
       aria-label={title}
-      onCancel={close}
+      onCancel={(event) => {
+        event.preventDefault();
+        close();
+      }}
       onClick={(e) => {
         if (e.target === ref.current) close();
       }}
@@ -93,6 +98,7 @@ export const sections = {
   tasks: ["Задачи", SquareCheckBig],
   calendar: ["Календарь", CalendarDays],
   lists: ["Списки", ListChecks],
+  files: ["Файлы", FolderOpen],
 };
 export function Brand() {
   return (
@@ -173,6 +179,8 @@ export function Navigation({
   tab,
   go,
   chats,
+  folders,
+  refreshHistory,
   chatId,
   open,
   newChat,
@@ -207,32 +215,9 @@ export function Navigation({
     <PersonAvatar member={me} size={30} />
   );
   const recent = (
-    <>
-      <button
-        title="Новый чат"
-        className="new"
-        disabled={busy}
-        onClick={newChat}
-      >
-        <Plus />
-        <span>Новый чат</span>
-      </button>
-      <small>Недавние чаты</small>
-      <div className="recent">
-        {chats.map((c) => (
-          <button
-            key={c.id}
-            title={c.title}
-            disabled={busy}
-            className={tab === "chat" && chatId === c.id ? "active" : ""}
-            onClick={() => open(c.id)}
-          >
-            <MessageSquare />
-            <span>{c.title}</span>
-          </button>
-        ))}
-      </div>
-    </>
+    <ChatHistory
+      {...{ chats, folders, refreshHistory, chatId, tab, busy, open, newChat }}
+    />
   );
   const logout = (
     <button
@@ -320,7 +305,7 @@ export function Navigation({
           <History />
         </button>
         {tab === "chat" && (
-          <button className="mobile" disabled={busy} onClick={newChat}>
+          <button className="mobile" disabled={busy} onClick={() => newChat()}>
             <Plus />
             <span>Новый чат</span>
           </button>

@@ -95,6 +95,7 @@ def copy_state(db, path, service):
         ("reminders", "notices")
         if service == "notifications"
         else (
+            "chat_folders",
             "chats",
             "member_agents",
             "agent_runs",

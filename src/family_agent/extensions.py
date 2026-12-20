@@ -1,7 +1,6 @@
 """Private, user-managed extensions kept separate from deployment configuration."""
 
 import ipaddress
-import json
 import os
 import re
 import socket
@@ -13,6 +12,7 @@ import httpx2
 from fastapi import HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
+from .config_io import config_lock, read_config
 from .skills import discover_skills
 
 SLUG = r"^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$"
@@ -68,7 +68,12 @@ def endpoint(value):
 def private_servers(base):
     result = {}
     for path in (base / "extensions" / "mcp").glob("*.json"):
-        data = json.loads(path.read_text(encoding="utf-8"))
+        if path.is_symlink():
+            continue
+        remote = read_config(path, Remote.model_validate_json)
+        if not remote or remote.id != path.stem:
+            continue
+        data = remote.model_dump()
         result[path.stem] = {
             "type": "remote",
             "url": data["url"],
@@ -153,7 +158,8 @@ def install(app, runtime, current_member):
         if not re.fullmatch(SLUG, key):
             raise HTTPException(422, "Недопустимый идентификатор")
         try:
-            entry_path(location(runtime.settings, user, kind), kind, key).unlink()
+            with config_lock:
+                entry_path(location(runtime.settings, user, kind), kind, key).unlink()
         except FileNotFoundError as exc:
             raise HTTPException(404, "Запись не найдена") from exc
         return {"ok": True}

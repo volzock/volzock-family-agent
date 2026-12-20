@@ -2,13 +2,18 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from fastapi import FastAPI, File, Form, HTTPException, Request, Response, UploadFile
+from fastapi import FastAPI, Form, HTTPException, Request, Response, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from itsdangerous import BadSignature, URLSafeSerializer
 from pydantic import BaseModel, Field
 
-from family_agent.agents import builtins, parse_frontmatter, render_markdown, spec_from_mapping
+from family_agent.agents import (
+    builtins,
+    parse_frontmatter,
+    render_markdown,
+    spec_from_mapping,
+)
 from family_agent.runtime import AgentRuntime
 from family_agent.subtasks import suggest_subtasks
 from family_agent.tools import ToolError
@@ -33,11 +38,18 @@ class RunControl(BaseModel):
     prompt: str | None = Field(default=None, min_length=1, max_length=4000)
 
 
+class FolderBody(BaseModel):
+    name: str = Field(min_length=1, max_length=80)
+
+
 class ChatPatchBody(BaseModel):
+    folder_id: str | None = None
+    model: str | None = Field(default=None, max_length=320)
     web_search: bool | None = None
 
 
 class ChatCreateBody(BaseModel):
+    folder_id: str = ""
     title: str | None = None
     agent_id: str | None = None
 
@@ -133,7 +145,15 @@ def create_app(runtime: AgentRuntime) -> FastAPI:
             raise HTTPException(401, "Сессия недействительна") from exc
         return data["member_id"]
 
+    from .config_files import install as install_config_files
     from .extensions import install
+    from .providers import install as install_providers
+    from .providers import validate_selection
+    from .workspace import install as install_workspace
+
+    install_providers(app, runtime, current_member)
+    install_workspace(app, runtime, current_member)
+    install_config_files(app, runtime, current_member)
 
     install(app, runtime, current_member)
 
@@ -268,6 +288,44 @@ def create_app(runtime: AgentRuntime) -> FastAPI:
             raise HTTPException(400, str(exc)) from exc
         return {"agent_id": chat["agent_id"], "chat": chat}
 
+    @app.get("/api/chat-folders")
+    def list_folders(request: Request):
+        return runtime.sessions.list_folders(current_member(request))
+
+    @app.post("/api/chat-folders")
+    def create_folder(body: FolderBody, request: Request):
+        try:
+            return runtime.sessions.save_folder(current_member(request), body.name)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+
+    @app.patch("/api/chat-folders/{folder_id}")
+    def rename_folder(folder_id: str, body: FolderBody, request: Request):
+        try:
+            return runtime.sessions.save_folder(current_member(request), body.name, folder_id)
+        except KeyError as exc:
+            raise HTTPException(404, exc.args[0]) from exc
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+
+    @app.delete("/api/chat-folders/{folder_id}")
+    def delete_folder(folder_id: str, request: Request):
+        try:
+            runtime.sessions.delete_folder(current_member(request), folder_id)
+        except KeyError as exc:
+            raise HTTPException(404, exc.args[0]) from exc
+        return {"ok": True}
+
+    @app.delete("/api/chats/{chat_id}")
+    def delete_chat(chat_id: str, request: Request):
+        try:
+            runtime.sessions.delete_chat(current_member(request), chat_id)
+        except KeyError as exc:
+            raise HTTPException(404, exc.args[0]) from exc
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from exc
+        return {"ok": True}
+
     @app.get("/api/chats")
     def list_chats(request: Request):
         member_id = current_member(request)
@@ -284,8 +342,12 @@ def create_app(runtime: AgentRuntime) -> FastAPI:
         spec = runtime.capabilities.agents_for(member_id).get(agent_id)
         if not spec or spec.hidden or spec.mode == "subagent":
             raise HTTPException(400, "Этого агента нельзя выбрать основным")
+        try:
+            chat = runtime.sessions.create_chat(member_id, body.title or "Новый чат", agent_id, body.folder_id)
+        except KeyError as exc:
+            raise HTTPException(404, exc.args[0]) from exc
         runtime.sessions.select_agent(member_id, agent_id)
-        return runtime.sessions.create_chat(member_id, body.title or "Новый чат", agent_id)
+        return chat
 
     @app.get("/api/chats/{chat_id}/runs")
     def runs(chat_id: str, request: Request):
@@ -306,9 +368,17 @@ def create_app(runtime: AgentRuntime) -> FastAPI:
     def patch_chat(chat_id: str, body: ChatPatchBody, request: Request):
         member_id = current_member(request)
         try:
+            if body.model is not None:
+                validate_selection(runtime.settings, member_id, body.model)
+            if body.folder_id is not None:
+                runtime.sessions.move_chat(member_id, chat_id, body.folder_id)
+            if body.model is not None:
+                runtime.sessions.set_model(member_id, chat_id, body.model)
             if body.web_search is None:
                 return runtime.sessions.get_chat(member_id, chat_id)
             return runtime.sessions.set_web_search(member_id, chat_id, body.web_search)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
         except KeyError as exc:
             raise HTTPException(404, str(exc)) from exc
 
@@ -360,7 +430,7 @@ def create_app(runtime: AgentRuntime) -> FastAPI:
     @app.post("/api/upload")
     def upload(
         request: Request,
-        file: UploadFile = File(...),
+        file: UploadFile,
         path: str | None = Form(None),
         personal: bool = Form(False),
         chat_id: str | None = Form(None),

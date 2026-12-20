@@ -1,0 +1,90 @@
+.history-heading,
+.history-row {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+.history-heading {
+  color: var(--dim);
+  margin: 14px 0 4px 10px;
+  justify-content: space-between;
+  white-space: nowrap;
+  font-size: 12px;
+}
+.history-heading button.history-add,
+.history-row button.history-more {
+  width: 32px;
+  min-height: 32px;
+  justify-content: center;
+  padding: 5px;
+  margin: 0;
+  color: var(--dim);
+  flex: none;
+}
+.history-heading svg {
+  width: 16px;
+}
+.history-row {
+  margin-bottom: 2px;
+  border-radius: 8px;
+}
+.history-row:hover {
+  background: var(--hover);
+}
+.history-row.current,
+.history-drop {
+  background: var(--tint);
+  border-radius: 8px;
+}
+.history-drop {
+  outline: 1px dashed var(--accent);
+  outline-offset: -1px;
+}
+.history-row button.history-name {
+  flex: 1;
+  min-width: 0;
+  gap: 7px;
+  margin: 0;
+  padding: 7px 5px 7px 9px;
+}
+.history-row.grouped {
+  padding-left: 12px;
+}
+.history-row.current button {
+  color: var(--accent);
+}
+.history-folder button.history-name {
+  font-weight: 600;
+  color: var(--fg);
+  gap: 5px;
+}
+.history-folder em {
+  margin-left: auto;
+  font-weight: 400;
+}
+.history-form {
+  display: grid;
+  gap: 12px;
+}
+.history-form label {
+  display: grid;
+  gap: 8px;
+}
+.history-form .row {
+  justify-content: flex-end;
+}
+.history-form > button {
+  justify-content: flex-start;
+}
+.history-form .history-danger {
+  color: var(--danger);
+}
+.history-form .history-delete {
+  background: #b12d47;
+  color: white;
+}
+@media (min-width: 801px) {
+  .collapsed .history-heading {
+    display: none;
+  }
+}
