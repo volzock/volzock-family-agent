@@ -138,7 +138,9 @@ class Run:
     def finish(self, answer="", status="done", tokens=0):
         with self.store.lock:
             if self.stopped():
-                status, answer = "cancelled", "Выполнение остановлено."
+                status = "cancelled"
+                if self.parent or not answer:
+                    answer = "Выполнение остановлено."
             self.store.execute(
                 "UPDATE agent_runs SET status=?, answer=?, finished=?, tokens=? WHERE id=?",
                 status,
@@ -151,10 +153,16 @@ class Run:
             return answer
 
 
+def web_json(text: str):
+    """Allow a single Markdown JSON block without accepting surrounding instructions."""
+    fenced = re.fullmatch(r"\s*`{3}(?:json)?\s*(.*?)\s*`{3}\s*", text, re.DOTALL | re.IGNORECASE)
+    return json.loads(fenced[1] if fenced else text)
+
+
 def web_report(answer, sources):
     """Only cite URLs actually returned by a provider. Never relay tool transcripts."""
     try:
-        data = json.loads(answer)
+        data = web_json(answer)
     except ValueError:
         data = {}
     if not isinstance(data, dict):

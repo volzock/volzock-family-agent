@@ -118,7 +118,7 @@ def test_extract_truncates_and_stores(home, monkeypatch):
 
     monkeypatch.setattr(PROVIDERS["local"], "extract", local_extract)
     toolkit = WebToolkit(home)
-    result = toolkit.extract(["https://example.com/long"], char_limit=2000)
+    result = toolkit.extract(["https://1.1.1.1/long"], char_limit=2000)
     page = result["results"][0]
     assert page["truncated"] is True
     assert "начало" in page["content"]
@@ -181,3 +181,37 @@ def test_toolbelt_exposes_web_tools(home):
     assert "web_search" in names
     assert "web_extract" in names
     assert tools.needs_hitl("web_search", {"query": "погода"}) is None
+
+
+def test_ddgs_retries_relative_results_and_removes_redirects(home, monkeypatch):
+    import json
+    from types import SimpleNamespace
+
+    backends = []
+    replies = iter([
+        ["/go/v1/opaque", "https://www.bing.com/aclick?ad=1"],
+        [
+            "/l/?uddg=https%3A%2F%2Fexample.com%2Fbook%252F1",
+            "https://example.com/book%2F1",
+            "https://duckduckgo.com/go/v1/opaque",
+            "https://[broken",
+            "https://example.org/doc",
+            "https://example.org/extra",
+        ],
+    ])
+
+    def worker(command, **kwargs):
+        backends.append(json.loads(kwargs["input"])["backend"])
+        data = {"ok": True, "results": [{"url": link} for link in next(replies)]}
+        return SimpleNamespace(stdout=json.dumps(data))
+
+    monkeypatch.setattr("family_agent.web_search.subprocess.run", worker)
+    home.web_search_backend = "ddgs"
+    result = WebToolkit(home).search("test", 2)
+    assert len(set(backends)) == 2
+    assert result["data"]["web"] == [
+        {"url": "https://example.com/book%2F1", "position": 1},
+        {"url": "https://example.org/doc", "position": 2},
+    ]
+    assert not normalize_result_url("/go/v1/opaque")
+    assert not normalize_result_url("https://duckduckgo.com/l/?uddg=javascript%3Atest")

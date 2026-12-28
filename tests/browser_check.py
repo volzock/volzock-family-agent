@@ -7,7 +7,48 @@ from playwright.sync_api import expect, sync_playwright
 from family_agent.identity import load_family
 
 
-def verify(home, base):
+def start_model(stack):
+    import json
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from threading import Event, Thread
+
+    release = Event()
+
+    class Model(BaseHTTPRequestHandler):
+        def do_POST(self):
+            data = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            self.send_response(200)
+            if not data.get("stream"):
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(b'{"choices":[{"message":{"content":"summary"}}]}')
+                return
+            self.send_header("Content-Type", "text/event-stream")
+            self.end_headers()
+            parts = ["Th", "ought: hidden\nFinal Ans", "wer: Первая часть", " и вторая"]
+            if data["messages"][-1]["content"] == "Проверка потока":
+                parts = ["Thought: скрыто\nAction: list_agents\nAction Input: {}"]
+            for text in parts:
+                if text == " и вторая":
+                    release.wait(12)
+                event = {"choices": [{"delta": {"content": text}}]}
+                try:
+                    self.wfile.write(("data: " + json.dumps(event) + "\n\n").encode())
+                    self.wfile.flush()
+                except OSError:
+                    return
+            try:
+                self.wfile.write(b"data: [DONE]\n\n")
+            except OSError:
+                pass
+
+    server = stack.enter_context(ThreadingHTTPServer(("127.0.0.1", 0), Model))
+    Thread(target=server.serve_forever, daemon=True).start()
+    stack.callback(server.shutdown)
+    return f"http://127.0.0.1:{server.server_port}/v1", release
+
+
+def verify(home, base, release):
     member = load_family(home.family_yaml).members[0]
     root = Path("web/dist").resolve()
     with sync_playwright() as pw:
@@ -85,12 +126,14 @@ def verify(home, base):
                     if width < 800:
                         page.keyboard.press("Escape")
                 nav.get_by_title("Чат", exact=True).click()
+                check_reply_animation(page, nav)
+                check_stream(page, release)
                 check_models(page, width, theme)
                 check_chat_folders(page, width, theme)
                 check_extensions(page, home, member.id)
                 check_users(page, member)
                 nav.get_by_title("Файлы").click()
-                check_files(page, width, theme, home, member.id)
+                check_files(page, width, theme, home, member.id, release)
                 nav.get_by_title("Списки").click()
                 title = f"Книги {width} {theme}"
                 page.get_by_text("Мои", exact=True).click()
@@ -123,6 +166,7 @@ def verify(home, base):
                 page.get_by_label("Статус").select_option("done")
                 page.get_by_text("Сохранить", exact=True).click()
                 page.get_by_text("Список", exact=True).click()
+                check_epic_menu(page, width)
                 page.get_by_text("Только мои", exact=True).click()
                 nav.get_by_title("Календарь").click()
                 page.locator(".calendar-filter > button").click()
@@ -266,7 +310,7 @@ def check_extensions(page, home, user):
         expect(page.get_by_title("Удалить demo")).to_have_count(0)
 
 
-def check_files(page, width, theme, home, user):
+def check_files(page, width, theme, home, user, release):
     name = f"doc-{width}-{theme}.md"
     space = page.locator(".file-space")
     expect(space.get_by_title("/me", exact=True)).to_be_visible()
@@ -304,7 +348,7 @@ def check_files(page, width, theme, home, user):
     expect(space.locator(".file-preview h1")).to_contain_text("тест")
     space.get_by_title("Обсудить в чате").click()
     expect(space.locator(".file-chat textarea")).to_have_value("Файл /me/" + name + "\n")
-    space.locator(".file-chat textarea").fill("")
+    check_stream(page, release, files=True)
     page.keyboard.press("Escape")
     assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
     if width < 800:
@@ -386,11 +430,11 @@ def check_chat_folders(page, width, theme):
     recent = page.locator(".recent:visible")
     heading = page.locator(".history-heading:visible")
     label = heading.locator("strong").bounding_box()
-    button = heading.get_by_role("button").bounding_box()
+    button = heading.get_by_role("button", name="Новая папка чатов").bounding_box()
     assert label["height"] < 24 and button["width"] == 32
     assert label["x"] + label["width"] < button["x"]
     assert abs(label["y"] + label["height"] / 2 - button["y"] - button["height"] / 2) < 2
-    heading.get_by_role("button").click()
+    heading.get_by_role("button", name="Новая папка чатов").click()
     page.get_by_label("Название папки", exact=True).fill(name)
     page.get_by_role("button", name="Создать", exact=True).click()
     folder = recent.get_by_title(name, exact=True)
@@ -398,7 +442,7 @@ def check_chat_folders(page, width, theme):
     active = recent.locator(".history-row.current")
     count = recent.locator(".chat-link").count()
     if mobile:
-        active.locator(".history-more").click()
+        active.locator(".chat-options").click()
         page.get_by_text("Переместить", exact=True).click()
         page.get_by_label("Куда переместить").select_option(label=name)
         page.get_by_role("button", name="Переместить", exact=True).click()
@@ -407,7 +451,16 @@ def check_chat_folders(page, width, theme):
     expect(recent.locator(".grouped.current")).to_be_visible()
     folder.click()
     expect(recent.locator(".grouped")).to_have_count(0)
-    folder.click()
+    plus = recent.get_by_role("button", name=f"Новый чат в папке «{name}»")
+    expect(plus).to_be_visible()
+    assert plus.bounding_box()["width"] == (40 if mobile else 32)
+    plus.click()
+    expect(page.get_by_placeholder("Напишите агенту…")).to_be_focused()
+    if mobile:
+        page.get_by_title("История и тема").click()
+    count += 1
+    expect(folder).to_have_attribute("aria-expanded", "true")
+    expect(recent.locator(".grouped")).to_have_count(2)
     expect(recent.locator(".grouped.current")).to_be_visible()
     page.reload()
     page.locator("nav").get_by_title("Чат", exact=True).click()
@@ -419,14 +472,139 @@ def check_chat_folders(page, width, theme):
     page.get_by_role("button", name="Удалить", exact=True).click()
     expect(folder).to_have_count(0)
     expect(recent.locator(".chat-link")).to_have_count(count)
-    active.locator(".history-more").click()
+    active.locator(".chat-options").click()
     page.get_by_text("Удалить чат", exact=True).click()
     page.get_by_text("Отмена", exact=True).click()
     expect(recent.locator(".chat-link")).to_have_count(count)
-    active.locator(".history-more").click()
-    page.get_by_text("Удалить чат", exact=True).click()
+    active.hover()
+    active.locator(".history-trash").click()
+    expect(page.locator(".chat-confirm li")).to_have_count(1)
     page.get_by_role("button", name="Удалить", exact=True).click()
     expect(recent.locator(".chat-link")).to_have_count(max(count - 1, 1))
     expect(active).to_have_count(1)
+    heading.get_by_role("button", name="Новая папка чатов").click()
+    page.get_by_label("Название папки", exact=True).fill(name)
+    page.get_by_role("button", name="Создать с чатом").click()
+    expect(page.get_by_placeholder("Напишите агенту…")).to_be_focused()
+    if mobile:
+        page.get_by_title("История и тема").click()
+    expect(recent.locator(".grouped.current")).to_be_visible()
+    expect(recent.locator(".grouped")).to_have_count(1)
+    plus.click()
+    expect(page.get_by_placeholder("Напишите агенту…")).to_be_focused()
+    if mobile:
+        page.get_by_title("История и тема").click()
+    expect(recent.locator(".grouped")).to_have_count(2)
+    heading.get_by_label("Выбрать чаты").click()
+    remove = heading.get_by_label("Удалить выбранные")
+    expect(remove).to_be_disabled()
+    recent.get_by_label("Выбрать все чаты · " + name).check()
+    expect(recent.locator(".history-check input:checked")).to_have_count(2)
+    remove.click()
+    expect(page.locator(".chat-confirm li")).to_have_count(2)
+    page.get_by_text("Отмена", exact=True).click()
+    expect(recent.locator(".history-check input:checked")).to_have_count(2)
+    remove.click()
+    page.get_by_role("button", name="Удалить (2)", exact=True).click()
+    expect(recent.locator(".grouped")).to_have_count(0)
+    expect(recent.locator(".chat-link")).to_have_count(max(count - 1, 1))
+    recent.get_by_label("Меню папки " + name).click()
+    page.get_by_text("Удалить папку", exact=True).click()
+    page.get_by_role("button", name="Удалить", exact=True).click()
+    expect(folder).to_have_count(0)
+    heading.get_by_label("Выбрать чаты").click()
+    recent.get_by_label("Выбрать все чаты · Без папки").check()
+    expect(recent.locator(".history-check input:checked")).to_have_count(max(count - 1, 1))
+    heading.get_by_label("Отменить выбор").click()
+    expect(recent.locator(".chat-link")).to_have_count(max(count - 1, 1))
     if mobile:
         page.keyboard.press("Escape")
+
+
+def check_epic_menu(page, width):
+    trigger = page.locator(".toolbar .calendar-filter > button")
+    menu = page.get_by_role("listbox", name="Эпики")
+    for size in ([820, width] if width > 800 else [width]):
+        page.set_viewport_size({"width": size, "height": 850})
+        if size == 820:
+            assert trigger.bounding_box()["y"] > page.locator(".toolbar .tabs").bounding_box()["y"] + 20
+        trigger.click()
+        expect(menu).to_be_visible()
+        bounds = menu.bounding_box()
+        toolbar = page.locator(".toolbar").bounding_box()
+        assert bounds["x"] >= toolbar["x"] - 1
+        assert bounds["x"] + bounds["width"] <= toolbar["x"] + toolbar["width"] + 1
+        page.get_by_placeholder("Найти эпик").click()
+        page.keyboard.press("Escape")
+        expect(menu).to_have_count(0)
+
+
+def check_reply_animation(page, nav):
+    composer = page.get_by_placeholder("Напишите агенту…")
+    replies = page.locator(".thread article.assistant")
+    page.emulate_media(reduced_motion="no-preference")
+    before = replies.count()
+    composer.fill("/model")
+    composer.press("Enter")
+    expect(replies).to_have_count(before + 1)
+    words = replies.last.locator(".reply-word")
+    expect(words.first).to_have_css("animation-name", "reply-appear")
+    assert words.last.evaluate("el => parseFloat(getComputedStyle(el).animationDelay)") > 0
+    expect(words.last).to_have_css("opacity", "1")
+    nav.get_by_title("Сегодня", exact=True).click()
+    nav.get_by_title("Чат", exact=True).click()
+    expect(replies).to_have_count(before + 1)
+    expect(page.locator(".reply-word")).to_have_count(0)
+    page.emulate_media(reduced_motion="reduce")
+    composer.fill("/model")
+    composer.press("Enter")
+    expect(replies).to_have_count(before + 2)
+    expect(page.locator(".reply-word")).to_have_count(0)
+    page.emulate_media(reduced_motion="no-preference")
+
+
+def check_stream(page, release, files=False):
+    composer = page.get_by_placeholder("Сообщение агенту" if files else "Напишите агенту…")
+    replies = page.locator(".thread article.assistant")
+    count = replies.count()
+    release.clear()
+    composer.fill("Проверка потока")
+    if files:
+        page.locator(".file-chat > form button.primary").click()
+    else:
+        composer.press("Enter")
+    try:
+        expect(page.locator('.thread article[aria-busy="true"]')).to_have_text("Первая часть")
+    finally:
+        release.set()
+    expect(composer).to_be_enabled()
+    expect(replies).to_have_count(count + 1)
+    expect(replies.last).to_contain_text("Первая часть и вторая")
+    expect(replies.last.locator(".reply-word")).to_have_count(0)
+
+    activity = replies.last.locator(".run-card")
+    expect(activity.locator("summary")).to_contain_text("Выбор агента")
+    expect(activity.locator("ol")).not_to_be_visible()
+    activity.locator("summary").click()
+    expect(activity.locator("li")).to_have_text("Выбор агента")
+    expect(activity).not_to_contain_text("Первая часть")
+    activity.locator("summary").click()
+
+    release.clear()
+    composer.fill("Проверка остановки")
+    if files:
+        page.locator(".file-chat > form button.primary").click()
+    else:
+        composer.press("Enter")
+    try:
+        stop = page.get_by_role("button", name="Остановить генерацию")
+        expect(stop).to_be_visible()
+        expect(page.locator('.thread article[aria-busy="true"]')).to_have_text("Первая часть")
+        stop.click()
+        expect(composer).to_be_enabled(timeout=4000)
+        expect(stop).to_have_count(0)
+        expect(replies.last.locator(".run-card summary")).to_contain_text("Остановлено")
+        expect(replies.last).to_contain_text("Первая часть")
+        expect(replies.last).not_to_contain_text("и вторая")
+    finally:
+        release.set()

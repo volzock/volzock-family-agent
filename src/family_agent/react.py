@@ -6,11 +6,51 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from family_agent.llm import ChatModel
+from family_agent.runs import web_json
 from family_agent.tools import ToolBelt
 
 ACTION_RE = re.compile(r"Action:\s*(.+)")
-INPUT_RE = re.compile(r"Action Input:\s*(.+)", re.S)
-FINAL_RE = re.compile(r"Final Answer:\s*(.+)", re.S)
+INPUT_RE = re.compile(r"Action Input:\s*(.+)", re.DOTALL)
+FINAL_RE = re.compile(r"Final Answer:\s*(.+)", re.DOTALL)
+
+
+class AnswerStream:
+    """Hold protocol prefixes across chunk boundaries, including tool-only turns."""
+
+    markers = ("Thought:", "Action:", "Action Input:", "Final Answer:", "<think>")
+    final_line = re.compile(r"^\s*Final Answer:\s*", re.MULTILINE)
+
+    def __init__(self, emit, run):
+        self.emit = emit
+        self.run = run
+        self.buffer = ""
+        self.public = False
+        self.hidden = False
+
+    def __call__(self, text):
+        if self.hidden or (self.run and (self.run.stopped() or self.run.pending)):
+            return
+        if self.public:
+            self.emit(text)
+            return
+        self.buffer += text
+        value = self.buffer.lstrip()
+        if value.startswith("<think>"):
+            if "</think>" not in value:
+                return
+            value = value.split("</think>", 1)[1].lstrip()
+        if ACTION_RE.search(value):
+            self.hidden = True
+            return
+        final = self.final_line.search(value)
+        if final:
+            value = value[final.end():]
+        elif value.startswith(self.markers) or any(marker.startswith(value) for marker in self.markers):
+            return
+        if value:
+            self.public = True
+            self.buffer = ""
+            self.emit(value)
 
 
 @dataclass
@@ -44,22 +84,50 @@ class ReactLoop:
         hitl_waiter=None,
         max_steps: int | None = None,
         run=None,
+        on_delta=None,
     ) -> ReactResult:
         scratch = list(scratch or [])
         self.tools.outbound_files = []
         convo = list(messages) + scratch
-        for _ in range(max_steps or self.max_steps):
+        explore = getattr(self.tools.current_agent, "id", None) == "explore"
+        budget = max_steps or self.max_steps
+        for step in range(budget):
             if run and not run.step(convo):
                 break
-            reply = self.model.complete(convo)
+            if explore and step and step == budget - 1 and self.tools.sources:
+                convo.append({
+                    "role": "user",
+                    "content": 'Последний шаг. Без новых вызовов верни Final Answer: {"facts":["факт"],"confidence":"low"}. Если данных нет, facts должен быть пустым массивом.',
+                })
+            stream = getattr(self.model, "stream", None)
+            visible = None
+            if on_delta and stream and not self.tools.background:
+                visible = AnswerStream(on_delta, run)
+                reply = stream(convo, visible)
+            else:
+                reply = self.model.complete(convo)
+            reply = re.sub(
+                r"^\s*<think>.*?(?:</think>|$)", "", reply, flags=re.DOTALL
+            ).lstrip()
             if run and run.stopped():
                 break
             if run and run.pending:
+                if visible and visible.public:
+                    on_delta("")
                 continue
             scratch.append({"role": "assistant", "content": reply})
             convo.append({"role": "assistant", "content": reply})
             final = FINAL_RE.search(reply)
             action = ACTION_RE.search(reply)
+            if explore and not action and not step and budget > 1 and self.tools.names(mcp_tools):
+                convo.append({
+                    "role": "user",
+                    "content": "Источников пока нет. Сначала вызови web_search или web_extract. "
+                    'Обязательная вторая строка для поиска: Action Input: {"query":"публичный запрос"}',
+                })
+                continue
+            if action and visible and visible.public:
+                on_delta("")
             if self.tools.background and (not action or any(job.done() for job in self.tools.background)):
                 for job in list(self.tools.background):
                     if action and not job.done():
@@ -82,7 +150,9 @@ class ReactLoop:
                 )
             if not action:
                 return ReactResult(
-                    answer=reply.strip(),
+                    answer="Не удалось получить ответ."
+                    if reply.startswith(("Thought:", "Action:"))
+                    else reply.strip(),
                     scratch=scratch,
                     outbound_files=list(self.tools.outbound_files),
                 )
@@ -91,10 +161,15 @@ class ReactLoop:
             found_input = INPUT_RE.search(reply)
             if found_input:
                 raw_input = found_input.group(1).strip()
+            elif explore:
+                raw_input = reply[action.end():].strip().removeprefix("Input:").strip()
             try:
-                args = json.loads(raw_input)
+                args = web_json(raw_input) if explore else json.loads(raw_input)
             except json.JSONDecodeError:
-                args = {"text": raw_input, "query": raw_input, "command": raw_input, "path": raw_input}
+                # A malformed response must never become a public search query.
+                args = {} if explore else {
+                    "text": raw_input, "query": raw_input, "command": raw_input, "path": raw_input
+                }
             kind = self.tools.needs_hitl(name, args) if isinstance(args, dict) else None
             if run and name in self.tools.names(mcp_tools):
                 run.record(name)

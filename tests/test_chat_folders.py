@@ -97,3 +97,28 @@ def test_delete_with_runs_and_summary(history):
     assert client.delete(address).status_code == 404
     fresh = client.get(CHATS).json()
     assert len(fresh) == 1 and fresh[0]["id"] != chat
+
+
+def test_delete_selection_is_atomic_and_private(history):
+    client, store, _ = history
+    folder = store.save_folder("papa", "Тест")
+    first = store.create_chat("papa", folder_id=folder["id"])["id"]
+    second = store.create_chat("papa")["id"]
+    other = store.create_chat("mama")["id"]
+    for chat in [first, second]:
+        store.add("papa", "user", "Пример", chat)
+
+    def remove(*ids):
+        return client.post(CHATS + "/delete", json={"ids": ids})
+
+    assert remove().status_code == 422
+    assert remove(first, other).status_code == 404
+    assert store.get_chat("mama", other)
+    with store.turn("papa", second):
+        assert remove(first, second).status_code == 409
+    assert store.history("papa", 10, first)
+    assert store.history("papa", 10, second)
+    assert remove(first, second, first).is_success
+    assert store.list_chats("papa") == []
+    assert store.list_folders("papa") == [folder]
+    assert store.get_chat("mama", other)

@@ -136,3 +136,80 @@ def test_model_command(setup):
     assert rt.sessions.get_chat("papa", chat)["model"] == f"@{uid}/vendor/chat"
     rt.reply("papa", "/model auto", chat_id=chat)
     assert rt.sessions.get_chat("papa", chat)["model"] == ""
+
+
+def test_stream_hides_tools_and_saves_once(setup, monkeypatch):
+    import json
+    from contextlib import asynccontextmanager
+
+    client, rt, _ = setup
+    uid = client.post(ROOT, json=BODY).json()["providers"][0]["id"]
+    chat = client.post("/api/chats", json={}).json()["id"]
+    ref = f"@{uid}/vendor/chat"
+    assert client.patch("/api/chats/" + chat, json={"model": ref}).is_success
+    rounds = iter([
+        "Thought: hidden\nAction: list_tasks\nAction Input: {}",
+        "<think>hidden</think>\nThought: hidden\nFinal Answer: Готово!",
+        "Final Answer: обрыв",
+    ])
+
+    @asynccontextmanager
+    async def stream(self, method, url, **kwargs):
+        assert kwargs["json"]["stream"] is True
+        assert kwargs["extensions"]["sni_hostname"] == "1.1.1.1"
+        text = next(rounds)
+        lines = [": ping", 'data: {"choices":[{"delta":{"reasoning_content":"hidden"}}]}']
+        for char in text:
+            lines.append("data: " + json.dumps({"choices": [{"delta": {"content": char}}]}))
+        if not text.endswith("обрыв"):
+            lines.append("data: [DONE]")
+        yield httpx.Response(200, request=httpx.Request(method, url), text="\n\n".join(lines))
+
+    monkeypatch.setattr(httpx.AsyncClient, "stream", stream)
+    body = {"chat_id": chat, "text": "Тест"}
+    response = client.post("/api/chat/stream", json=body)
+    events = [json.loads(line) for line in response.iter_lines() if line]
+    assert events[0]["type"] == "run"
+    assert [event["text"] for event in events[1:-1]] == list("Готово!")
+    assert events[-1]["type"] == "done" and events[-1]["text"] == "Готово!"
+    interrupted = client.post("/api/chat/stream", json=body)
+    assert json.loads(interrupted.text.splitlines()[-1])["type"] == "error"
+    assert [m["content"] for m in rt.sessions.history("papa", 10, chat)] == ["Тест", "Готово!"]
+
+
+def test_stop_before_first_token(setup, monkeypatch):
+    import asyncio
+    import json
+    from concurrent.futures import ThreadPoolExecutor
+    from contextlib import asynccontextmanager
+    from threading import Event
+
+    client, rt, _ = setup
+    uid = client.post(ROOT, json=BODY).json()["providers"][0]["id"]
+    chat = client.post("/api/chats", json={}).json()["id"]
+    ref = f"@{uid}/vendor/chat"
+    assert client.patch("/api/chats/" + chat, json={"model": ref}).is_success
+    started, closed = Event(), Event()
+
+    @asynccontextmanager
+    async def delayed(self, method, url, **kwargs):
+        started.set()
+        try:
+            await asyncio.sleep(8)
+            yield httpx.Response(200, request=httpx.Request(method, url))
+        finally:
+            closed.set()
+
+    monkeypatch.setattr(httpx.AsyncClient, "stream", delayed)
+    with ThreadPoolExecutor() as pool:
+        future = pool.submit(client.post, "/api/chat/stream", json={"chat_id": chat, "text": "Тест"})
+        assert started.wait(3)
+        run = rt.runs.list("papa", chat)[0]
+        path = f"/api/chats/{chat}/runs/{run['id']}"
+        assert client.post(path, json={}).is_success
+        assert closed.wait(2)
+        events = [json.loads(line) for line in future.result(2).iter_lines() if line]
+    assert [event["type"] for event in events] == ["run", "done"]
+    assert events[0]["id"] == run["id"]
+    assert rt.runs.list("papa", chat)[0]["status"] == "cancelled"
+    assert client.post(path, json={}).status_code == 404

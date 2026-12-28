@@ -8,18 +8,10 @@ import Lists from "./Lists";
 import CalendarView from "./CalendarView.jsx";
 import PersonAvatar from "./PersonAvatar.jsx";
 
-import {
-  ArrowUp,
-  Paperclip,
-  Globe,
-  Bot,
-  Pencil,
-  ChevronDown,
-  X,
-} from "lucide-react";
+import { Paperclip, Globe, Bot, Pencil, ChevronDown, X } from "lucide-react";
 import { Brand, Navigation, Panel, useDismiss } from "./Ui";
 import Today from "./Today";
-import Thread from "./Thread";
+import Thread, { SendButton } from "./Thread";
 
 const Files = lazy(() => import("./Files"));
 
@@ -55,6 +47,9 @@ export default function App() {
   const [chats, setChats] = useState([]);
   const [chatId, setChatId] = useState("");
   const [text, setText] = useState("");
+  const activeTurn = useRef(null);
+  const [stopping, setStopping] = useState(false);
+  const [live, setLive] = useState(null);
   const [busy, setBusy] = useState(false);
   const [hitl, setHitl] = useState([]);
   const [calendarRequests, setCalendarRequests] = useState([]);
@@ -147,6 +142,7 @@ export default function App() {
   async function newChat(folderId = "") {
     const chat = await api.createChat(agentId, folderId);
     await open(chat.id);
+    requestAnimationFrame(() => input.current?.focus());
   }
 
   const [webSearch, setWebSearch] = useState(true);
@@ -325,10 +321,48 @@ export default function App() {
     };
   }, [chatId, tab, busy, me, runs.some((r) => r.status === "running")]);
 
+  const runningRoot = runs.find(
+    (r) => !r.parent_id && r.chat_id === chatId && r.status === "running",
+  );
+  const canStop = live?.chatId === chatId || (!busy && runningRoot);
+  async function stop() {
+    if (!canStop || stopping) return;
+    setStopping(true);
+    try {
+      // A click directly after sending waits for this turn's ID, never a previous run.
+      const id = activeTurn.current
+        ? await activeTurn.current
+        : runningRoot?.id;
+      if (id) await api.control(chatId, id);
+    } catch (err) {
+      if (err.status !== 404) setError(err.message);
+      setStopping(false);
+    }
+  }
+  useEffect(() => {
+    if (!canStop) setStopping(false);
+  }, [canStop]);
+
   async function send(event, continuation) {
     event.preventDefault();
     const message = continuation?.message || text.trim();
-    if (!message || busy) return;
+    if (!message || busy || canStop) return;
+    let started;
+    activeTurn.current = new Promise((resolve) => {
+      started = resolve;
+    });
+    let answer = "";
+    let frame;
+    function append(delta) {
+      answer = delta ? answer + delta : "";
+      if (frame == null) {
+        frame = requestAnimationFrame(() => {
+          frame = null;
+          setLive({ chatId, message, text: answer });
+        });
+      }
+    }
+    setLive({ chatId, message, text: "" });
     setBusy(true);
     setError("");
     try {
@@ -338,6 +372,8 @@ export default function App() {
         agentId,
         webSearch,
         continuation?.session,
+        append,
+        started,
       );
       if (!continuation?.workspace) setText("");
       await refreshAll(reply.chat_id || chatId);
@@ -346,6 +382,10 @@ export default function App() {
     } catch (err) {
       setError(String(err.message || err));
     } finally {
+      started(null);
+      activeTurn.current = null;
+      cancelAnimationFrame(frame);
+      setLive(null);
       setBusy(false);
     }
   }
@@ -883,10 +923,13 @@ export default function App() {
               key={me.id}
               visible={tab === "files"}
               modelPicker={modelPicker}
+              stop={canStop ? stop : null}
+              stopping={stopping}
               {...{
                 dark,
                 agentId,
                 messages,
+                live,
                 busy,
                 notify,
                 me,
@@ -931,7 +974,17 @@ export default function App() {
         ) : tab === "chat" ? (
           <section className="chat">
             <Thread
-              {...{ messages, busy, fill, notify, me, runs, send, chatId }}
+              {...{
+                messages,
+                live,
+                busy,
+                fill,
+                notify,
+                me,
+                runs,
+                send,
+                chatId,
+              }}
             />
             <form onSubmit={send} className="composer">
               <textarea
@@ -1076,13 +1129,11 @@ export default function App() {
                 <Paperclip />
               </button>
               <input hidden type="file" onChange={onFile} />
-              <button
-                className="primary"
-                aria-label="Отправить"
+              <SendButton
+                stop={canStop ? stop : null}
+                stopping={stopping}
                 disabled={busy || !text.trim()}
-              >
-                <ArrowUp />
-              </button>
+              />
             </form>
           </section>
         ) : tab === "lists" ? (

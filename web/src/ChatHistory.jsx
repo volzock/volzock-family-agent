@@ -1,5 +1,7 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
+  ListChecks,
+  X,
   ChevronRight,
   ChevronDown,
   Folder,
@@ -35,20 +37,41 @@ export default function ChatHistory({
   newChat,
   refreshHistory,
 }) {
+  const recent = useRef(null);
   const [folded, setFolded] = useState([]);
   const [menu, setMenu] = useState(null);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
+  const [selected, setSelected] = useState(null);
+  const picked = selected && chats.filter((c) => selected.has(c.id));
   const [target, setTarget] = useState(null);
   const disabled = busy || pending;
+  const showGroups = folders.length > 0 || !!selected;
   const current = chats.find((c) => c.id === chatId)?.folder_id;
   const reveal = (id) => setFolded((prev) => prev.filter((f) => f !== id));
   useEffect(() => {
     reveal(current);
+    const frame = requestAnimationFrame(() => {
+      recent.current
+        ?.querySelector(".current")
+        ?.scrollIntoView({ block: "nearest" });
+    });
+    return () => cancelAnimationFrame(frame);
   }, [current, chatId]);
   const groups = new Map([...folders, root].map((f) => [f.id, []]));
   for (const chat of chats)
     (groups.get(chat.folder_id) || groups.get("")).push(chat);
+  function toggleSelection(list) {
+    setSelected((prev) => {
+      const next = new Set(prev);
+      const all = list.every((c) => next.has(c.id));
+      for (const c of list) {
+        if (all) next.delete(c.id);
+        else next.add(c.id);
+      }
+      return next;
+    });
+  }
   function show(action, item) {
     setError("");
     setMenu(action ? { action, item } : null);
@@ -100,11 +123,17 @@ export default function ChatHistory({
     const { action, item } = menu;
     const folder = action === "folder";
     const deleting = action === "deleteFolder" || action === "deleteChat";
-    async function submit(data) {
+    const removing =
+      action === "deleteChat" ? (Array.isArray(item) ? item : [item]) : [];
+    async function submit(data, withChat) {
       if (action === "move") return move(item, data.get("folder"));
       if (action === "deleteChat") {
-        await api.deleteChat(item.id);
-        return refreshHistory(item.id);
+        const ids = removing.map((c) => c.id);
+        if (ids.length === 1) await api.deleteChat(ids[0]);
+        else await api.deleteChats(ids);
+        setSelected(null);
+        show(null);
+        return refreshHistory(ids.includes(chatId) ? chatId : undefined);
       }
       if (action === "deleteFolder") await api.deleteChatFolder(item.id);
       else {
@@ -113,13 +142,27 @@ export default function ChatHistory({
           data.get("name").trim(),
         );
         reveal(saved.id);
+        if (withChat) {
+          try {
+            await newChat(saved.id);
+          } catch (e) {
+            show("folder", saved);
+            await refreshHistory();
+            throw e;
+          }
+          return;
+        }
       }
       await refreshHistory();
     }
     return (
       <Panel
-        title={titles[action] || item.title || item.name}
-        close={() => show(null)}
+        title={
+          removing.length > 1
+            ? "Удалить выбранные чаты?"
+            : titles[action] || item.title || item.name
+        }
+        close={() => !pending && show(null)}
       >
         {failure}
         {action === "chat" || folder ? (
@@ -158,7 +201,8 @@ export default function ChatHistory({
             onSubmit={(e) => {
               e.preventDefault();
               const data = new FormData(e.currentTarget);
-              run(() => submit(data));
+              const withChat = e.nativeEvent.submitter?.value === "with-chat";
+              run(() => submit(data, withChat));
             }}
           >
             {action === "deleteFolder" ? (
@@ -167,10 +211,24 @@ export default function ChatHistory({
                 «Без папки».
               </p>
             ) : action === "deleteChat" ? (
-              <p>
-                История чата «{item.title}» и запуски агентов будут удалены без
-                возможности восстановления. Файлы останутся в проводнике.
-              </p>
+              <div className="chat-confirm">
+                <ul>
+                  {removing.map((chat) => (
+                    <li key={chat.id}>
+                      <strong>{chat.title}</strong>
+                      <small>
+                        {folders.find((f) => f.id === chat.folder_id)?.name ||
+                          root.name}{" "}
+                        · {chat.agent_id}
+                      </small>
+                    </li>
+                  ))}
+                </ul>
+                <p>
+                  Переписку и историю запусков нельзя будет восстановить. Файлы
+                  останутся в проводнике.
+                </p>
+              </div>
             ) : action === "move" ? (
               <label>
                 Куда переместить
@@ -195,22 +253,40 @@ export default function ChatHistory({
               </label>
             )}
             <div className="row">
-              <button type="button" onClick={() => show(null)}>
-                Отмена
-              </button>
+              {action !== "create" && (
+                <button
+                  type="button"
+                  disabled={pending}
+                  onClick={() => show(null)}
+                >
+                  Отмена
+                </button>
+              )}
               <button
                 type="submit"
                 className={deleting ? "history-delete" : "primary"}
                 disabled={disabled}
               >
-                {deleting
-                  ? "Удалить"
-                  : action === "move"
-                    ? "Переместить"
-                    : action === "create"
-                      ? "Создать"
-                      : "Сохранить"}
+                {removing.length > 1
+                  ? "Удалить (" + removing.length + ")"
+                  : deleting
+                    ? "Удалить"
+                    : action === "move"
+                      ? "Переместить"
+                      : action === "create"
+                        ? "Создать"
+                        : "Сохранить"}
               </button>
+              {action === "create" && (
+                <button
+                  type="submit"
+                  className="outline"
+                  value="with-chat"
+                  disabled={disabled}
+                >
+                  <MessageSquare /> Создать с чатом
+                </button>
+              )}
             </div>
           </form>
         )}
@@ -222,36 +298,69 @@ export default function ChatHistory({
       <button
         title="Новый чат"
         className="new"
-        disabled={disabled}
+        disabled={disabled || !!selected}
         onClick={() => run(() => newChat())}
       >
         <Plus />
         <span>Новый чат</span>
       </button>
-      <div className="history-heading">
-        <strong>Чаты</strong>
-        <button
-          className="history-add"
-          title="Новая папка чатов"
-          aria-label="Новая папка чатов"
-          disabled={disabled}
-          onClick={() => show("create")}
-        >
-          <FolderPlus />
-        </button>
-      </div>
+      {selected ? (
+        <div className="history-heading history-selection">
+          <strong aria-live="polite">Выбрано {picked.length}</strong>
+          <button
+            className="history-add history-trash"
+            aria-label="Удалить выбранные"
+            title="Удалить выбранные"
+            disabled={disabled || !picked.length}
+            onClick={() => show("deleteChat", picked)}
+          >
+            <Trash2 />
+          </button>
+          <button
+            className="history-add"
+            aria-label="Отменить выбор"
+            title="Отменить выбор"
+            disabled={pending}
+            onClick={() => setSelected(null)}
+          >
+            <X />
+          </button>
+        </div>
+      ) : (
+        <div className="history-heading">
+          <strong>Чаты</strong>
+          <button
+            className="history-add"
+            title="Выбрать чаты"
+            aria-label="Выбрать чаты"
+            disabled={disabled}
+            onClick={() => setSelected(new Set())}
+          >
+            <ListChecks />
+          </button>
+          <button
+            className="history-add"
+            title="Новая папка чатов"
+            aria-label="Новая папка чатов"
+            disabled={disabled}
+            onClick={() => show("create")}
+          >
+            <FolderPlus />
+          </button>
+        </div>
+      )}
       {!menu && failure}
-      <div className="recent">
+      <div className="recent" ref={recent}>
         {[...folders, root].map((f) => {
           const list = groups.get(f.id);
           const expanded = !folded.includes(f.id);
           return (
             <div
               key={f.id}
-              {...drop(f.id)}
+              {...(selected ? {} : drop(f.id))}
               className={target === f.id ? "history-drop" : ""}
             >
-              {folders.length > 0 && (
+              {showGroups && (
                 <div className="history-row history-folder">
                   <button
                     className="history-name"
@@ -266,7 +375,27 @@ export default function ChatHistory({
                     <span>{f.name}</span>
                     <em>{list.length}</em>
                   </button>
-                  {f.id && (
+                  {selected && list.length > 0 && (
+                    <input
+                      type="checkbox"
+                      aria-label={"Выбрать все чаты · " + f.name}
+                      disabled={disabled}
+                      checked={list.every((c) => selected.has(c.id))}
+                      onChange={() => toggleSelection(list)}
+                    />
+                  )}
+                  {f.id && !selected && (
+                    <button
+                      className="history-create"
+                      title={"Новый чат в папке «" + f.name + "»"}
+                      aria-label={"Новый чат в папке «" + f.name + "»"}
+                      disabled={disabled}
+                      onClick={() => run(() => newChat(f.id))}
+                    >
+                      <Plus />
+                    </button>
+                  )}
+                  {f.id && !selected && (
                     <button
                       className="history-more"
                       aria-label={"Меню папки " + f.name}
@@ -278,11 +407,11 @@ export default function ChatHistory({
                   )}
                 </div>
               )}
-              {(expanded || !folders.length) &&
+              {(expanded || !showGroups) &&
                 list.map((c) => (
                   <div
                     key={c.id}
-                    draggable={!disabled}
+                    draggable={!disabled && !selected}
                     className={
                       "history-row" +
                       (f.id ? " grouped" : "") +
@@ -295,29 +424,60 @@ export default function ChatHistory({
                     onDragEnd={() => setTarget(null)}
                     onContextMenu={(e) => {
                       e.preventDefault();
-                      if (!disabled) show("chat", c);
+                      if (!disabled && !selected) show("chat", c);
                     }}
                   >
-                    <button
-                      className="history-name chat-link"
-                      title={c.title}
-                      aria-current={
-                        chatId === c.id && tab === "chat" ? "page" : undefined
-                      }
-                      disabled={disabled}
-                      onClick={() => open(c.id)}
-                    >
-                      <MessageSquare />
-                      <span>{c.title}</span>
-                    </button>
-                    <button
-                      className="history-more"
-                      aria-label={"Меню чата " + c.title}
-                      disabled={disabled}
-                      onClick={() => show("chat", c)}
-                    >
-                      <Ellipsis />
-                    </button>
+                    {selected ? (
+                      <label className="history-check">
+                        <input
+                          type="checkbox"
+                          checked={selected.has(c.id)}
+                          disabled={disabled}
+                          onChange={() => toggleSelection([c])}
+                        />
+                        <span>{c.title}</span>
+                      </label>
+                    ) : (
+                      <>
+                        <button
+                          className="history-name chat-link"
+                          onKeyDown={(e) => {
+                            if (e.key === "Delete") {
+                              e.preventDefault();
+                              show("deleteChat", c);
+                            }
+                          }}
+                          title={c.title}
+                          aria-current={
+                            chatId === c.id && tab === "chat"
+                              ? "page"
+                              : undefined
+                          }
+                          disabled={disabled}
+                          onClick={() => open(c.id)}
+                        >
+                          <MessageSquare />
+                          <span>{c.title}</span>
+                        </button>
+                        <button
+                          className="history-more history-trash"
+                          disabled={disabled}
+                          title="Удалить чат"
+                          aria-label={"Удалить чат «" + c.title + "»"}
+                          onClick={() => show("deleteChat", c)}
+                        >
+                          <Trash2 />
+                        </button>
+                        <button
+                          className="history-more chat-options"
+                          aria-label={"Меню чата " + c.title}
+                          disabled={disabled}
+                          onClick={() => show("chat", c)}
+                        >
+                          <Ellipsis />
+                        </button>
+                      </>
+                    )}
                   </div>
                 ))}
             </div>

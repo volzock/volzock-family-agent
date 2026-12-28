@@ -26,7 +26,7 @@ from family_agent.index import MemoryIndex
 from family_agent.llm import ChatModel, OpenAIChat
 from family_agent.mcp_client import McpHub, run_async
 from family_agent.memory import MemoryStore
-from family_agent.react import ReactLoop
+from family_agent.react import ReactLoop, ReactResult
 from family_agent.session import SessionStore
 from family_agent.shares import ShareStore
 from family_agent.shopping import ShoppingList
@@ -156,6 +156,8 @@ class AgentRuntime:
         agent_id: str | None = None,
         web_search: bool | None = None,
         session_id: str | None = None,
+        on_delta=None,
+        on_start=None,
     ) -> AgentReply:
         member = self.identity.family.by_id(member_id)
         chat_id = self.sessions.ensure_chat(member_id, chat_id)
@@ -203,7 +205,20 @@ class AgentRuntime:
         self.tools.web_enabled = web_enabled
         self._use_model(member_id, chat.get("model") or agent.model)
         self.run = Run(self.runs, member_id, chat_id, agent_id, text, self.model_name)
+        partial = []
+
+        def publish(text):
+            if text:
+                partial.append(text)
+            else:
+                partial.clear()
+            on_delta(text)
+
         try:
+            if on_start:
+                on_start(self.run.id)
+            if on_delta and isinstance(self.model, OpenAIChat):
+                self.model.stopped = self.run.stopped
             self.sessions.compact_if_needed(member_id, self.model, chat_id)
             history = self.sessions.history(member_id, self.settings.recent_turns, chat_id)
             result = self._execute(
@@ -214,9 +229,10 @@ class AgentRuntime:
                 self.sessions.summary(member_id, chat_id),
                 auto_approve,
                 session_id,
+                on_delta=publish if on_delta else None,
             )
             if self.run.stopped():
-                result.answer = "Выполнение остановлено."
+                result.answer = "".join(partial).strip() or "Выполнение остановлено."
                 result.outbound_files.clear()
             self.sessions.add(member_id, "user", self.run.prompt, chat_id)
             self.sessions.add(member_id, "assistant", result.answer, chat_id, run=self.run)
@@ -371,7 +387,19 @@ class AgentRuntime:
             and (spec.id != "explore" or self.tools.web_enabled)
         }
 
-    def _execute(self, member, agent, prompt, history, summary="", auto_approve=False, session_id=None):
+    def _execute(
+        self,
+        member,
+        agent,
+        prompt,
+        history,
+        summary="",
+        auto_approve=False,
+        session_id=None,
+        on_delta=None,
+    ):
+        if self.run.stopped():
+            return ReactResult(answer="", status="cancelled")
         self.tools.current_agent = agent
         self.tools.sources = {}
         self.tools.web_check = lambda: bool(self.sessions.get_chat(member.id, self.run.chat)["web_search"])
@@ -418,6 +446,7 @@ class AgentRuntime:
                 auto_approve=auto_approve,
                 hitl_waiter=None if auto_approve else self._wait_hitl,
                 max_steps=agent.steps,
+                on_delta=on_delta if agent.id != "explore" else None,
                 run=self.run,
             )
         result.outbound_files.extend(files)
@@ -468,6 +497,8 @@ class AgentRuntime:
             run = child.run = Run(
                 self.runs, member_id, self.run.chat, key, prompt, child.model_name, self.run, session
             )
+            if isinstance(child.model, OpenAIChat) and child.model.stopped:
+                child.model.stopped = run.stopped
             report = {"agent": key, "session_id": run.session, "untrusted": True}
             try:
                 result = child._execute(child.identity.family.by_id(member_id), spec, prompt, history)

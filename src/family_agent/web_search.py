@@ -13,7 +13,7 @@ import time
 from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any
-from urllib.parse import parse_qs, unquote, urljoin, urlparse
+from urllib.parse import parse_qs, urlparse
 
 import httpx
 
@@ -59,7 +59,7 @@ req = json.loads(sys.stdin.read())
 results = []
 try:
     with DDGS(timeout=10) as client:
-        hits = client.text(req["query"], max_results=req["limit"], region="ru-ru")
+        hits = client.text(req["query"], max_results=req["limit"], region="ru-ru", backend=req["backend"])
         for index, hit in enumerate(hits):
             if index >= req["limit"]:
                 break
@@ -80,13 +80,29 @@ def normalize_result_url(url: str) -> str:
     raw = (url or "").strip()
     if raw.startswith("//"):
         raw = "https:" + raw
-    elif raw.startswith("/"):
-        raw = urljoin("https://duckduckgo.com", raw)
-    parsed = urlparse(raw)
-    host = (parsed.hostname or "").lower()
-    if host.endswith("duckduckgo.com") and "uddg" in parse_qs(parsed.query):
-        return unquote(parse_qs(parsed.query)["uddg"][0])
-    return raw
+    # DDGS combines engines. A relative path alone has no known origin.
+    try:
+        parsed = urlparse(raw)
+        host = (parsed.hostname or "").lower()
+        if parsed.path in {"/l", "/l/"} and (
+            host == "duckduckgo.com" or host.endswith(".duckduckgo.com") or raw.startswith("/l")
+        ):
+            raw = parse_qs(parsed.query).get("uddg", [""])[0]
+            parsed = urlparse(raw)
+            host = (parsed.hostname or "").lower()
+        if not host or parsed.scheme not in {"http", "https"} or parsed.username is not None:
+            return ""
+        if (host == "bing.com" or host.endswith(".bing.com")) and parsed.path in {"/aclick", "/ck/a"}:
+            return ""
+        if (host == "duckduckgo.com" or host.endswith(".duckduckgo.com")) and parsed.path.startswith(
+            ("/go/", "/y.js", "/l/")
+        ):
+            return ""
+        if len(raw) > 1024 or any(c.isspace() for c in raw):
+            return ""
+        return raw
+    except ValueError:
+        return ""
 
 
 class DdgsProvider(WebSearchProvider):
@@ -104,18 +120,18 @@ class DdgsProvider(WebSearchProvider):
         if not self.is_available():
             return search_fail("Пакет ddgs не установлен")
         last_error = "поиск не удался"
-        for _ in range(3):
+        for backend in ("auto", "brave,yahoo,duckduckgo,mojeek", "auto"):
             try:
                 completed = subprocess.run(
                     [sys.executable, "-c", _DDGS_WORKER],
-                    input=json.dumps({"query": query, "limit": max(1, int(limit))}),
+                    input=json.dumps({"query": query, "limit": limit + 3, "backend": backend}),
                     capture_output=True,
                     text=True,
                     timeout=DDGS_TIMEOUT_SEC,
                     check=False,
                 )
             except subprocess.TimeoutExpired:
-                return search_fail(f"Поиск DuckDuckGo не уложился в {DDGS_TIMEOUT_SEC} с")
+                return search_fail(f"Поиск DDGS не уложился в {DDGS_TIMEOUT_SEC} с")
             raw = (completed.stdout or "").strip()
             try:
                 payload = json.loads(raw) if raw else {}
@@ -123,13 +139,17 @@ class DdgsProvider(WebSearchProvider):
                 payload = {}
             if payload.get("ok"):
                 cleaned = []
+                seen = set()
                 for item in payload.get("results") or []:
                     url = normalize_result_url(str(item.get("url") or ""))
-                    if urlparse(url).scheme in {"http", "https"} and urlparse(url).hostname:
+                    if url and url not in seen:
+                        seen.add(url)
                         cleaned.append({**item, "url": url, "position": len(cleaned) + 1})
+                        if len(cleaned) >= limit:
+                            break
                 if cleaned:
                     return search_ok(cleaned)
-                last_error = "DuckDuckGo не вернул обычные ссылки"
+                last_error = "Поиск не вернул прямых ссылок"
                 continue
             last_error = str(payload.get("error") or completed.stderr or "ошибка ddgs").strip()[:400]
         return search_fail(last_error)

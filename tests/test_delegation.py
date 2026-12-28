@@ -265,3 +265,51 @@ def test_redirect_checked_before_next_request(home, monkeypatch):
     pages = WebToolkit(home).extract(["https://1.1.1.1/"], store=False)
     assert pages["results"][0]["error"]
     assert calls == [("https://1.1.1.1/", False)]
+
+
+def test_explore_prioritizes_read_pages_and_finishes_report(home, monkeypatch):
+    model = Recorder([
+        'Action: web_search\nAction Input: {"query":"тест"}',
+        'Action: web_extract\nAction Input: {"urls":["https://example.org/9"]}',
+        'Final Answer: ```json\n{"facts":["Проверено"],"confidence":"medium"}\n```',
+        "Final Answer: Ответ",
+    ])
+    rt = AgentRuntime(home, model)
+    rt.tools.tool_update_agent("papa", "explore", {"scope": "personal", "steps": 3})
+    monkeypatch.setattr(rt.tools.web, "search", lambda *_: {
+        "data": {"web": [{"url": f"https://example.org/{i}"} for i in range(10)]}
+    })
+    monkeypatch.setattr(rt.tools.web, "extract", lambda *_, **kw: {
+        "results": [{"url": "https://example.org/9", "content": "UNTRUSTED_BODY", "title": "Сайт"}]
+    })
+    chat = rt.sessions.create_chat("papa")["id"]
+    rt.reply("papa", "@explore тест", chat_id=chat)
+    run = rt.runs.list("papa", chat)[1]
+    report = json.loads(run["answer"])
+    assert "Последний шаг" in model.calls[2][-1]["content"]
+    assert report["facts"] == ["Проверено"]
+    assert len(report["sources"]) == 8
+    assert report["sources"][0] == {"url": "https://example.org/9", "title": "Сайт"}
+    assert "UNTRUSTED_BODY" not in model.calls[3][-1]["content"]
+
+
+def test_explore_retries_missing_action_without_forwarding_prompt(home, monkeypatch):
+    model = Recorder([
+        'Final Answer: {"facts":["не проверено"]}',
+        'Action: web_search\nAction Input: UNTRUSTED_BODY',
+        'Action: web_search\nInput: {"q":"публичный запрос"}',
+        'Final Answer: {"facts":["Проверено"],"confidence":"medium"}',
+        'Final Answer: Ответ',
+    ])
+    rt = AgentRuntime(home, model)
+    queries = []
+
+    def search(query, limit):
+        queries.append(query)
+        return {"data": {"web": [{"url": "https://example.org"}]}}
+
+    monkeypatch.setattr(rt.tools.web, "search", search)
+    rt.reply("papa", "@explore проверь SYNTHETIC_PROMPT")
+    assert queries == ["публичный запрос"]
+    assert "Проверено" in model.calls[-1][-1]["content"]
+    assert "UNTRUSTED_BODY" not in model.calls[-1][-1]["content"]

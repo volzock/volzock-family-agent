@@ -12,6 +12,7 @@
   font-size: 12px;
 }
 .history-heading button.history-add,
+.history-row button.history-create,
 .history-row button.history-more {
   width: 32px;
   min-height: 32px;
@@ -58,7 +59,13 @@
   color: var(--fg);
   gap: 5px;
 }
+.history-folder button.history-create:hover,
+.history-folder button.history-create:focus-visible {
+  color: var(--accent);
+  background: var(--tint);
+}
 .history-folder em {
+  flex: none;
   margin-left: auto;
   font-weight: 400;
 }
@@ -71,6 +78,7 @@
   gap: 8px;
 }
 .history-form .row {
+  flex-wrap: wrap;
   justify-content: flex-end;
 }
 .history-form > button {
@@ -86,5 +94,99 @@
 @media (min-width: 801px) {
   .collapsed .history-heading {
     display: none;
+  }
+}
+@media (max-width: 800px) {
+  .history-folder button.history-create,
+  .history-folder button.history-more {
+    width: 40px;
+    min-height: 40px;
+  }
+}
+.history-heading strong {
+  margin-right: auto;
+}
+.history-heading button.history-trash:enabled,
+.history-row button.history-trash:hover,
+.history-row button.history-trash:focus-visible {
+  color: var(--danger);
+}
+.history-check {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+  width: 100%;
+  min-height: 36px;
+  padding: 6px 10px;
+  font-size: 13px;
+  cursor: pointer;
+}
+.history-row input[type="checkbox"] {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  cursor: pointer;
+}
+.history-folder input[type="checkbox"] {
+  margin: 8px;
+}
+.history-row:has(:checked) {
+  background: var(--tint);
+}
+.history-check span {
+  white-space: nowrap;
+}
+dialog:has(.chat-confirm) {
+  inset: 0;
+  margin: auto;
+  width: min(390px, calc(100vw - 28px));
+  height: fit-content;
+  max-height: 90dvh;
+  border-radius: 16px;
+  animation: none;
+}
+dialog:has(.chat-confirm) .sheet {
+  min-height: 0;
+  padding: 20px;
+}
+dialog:has(.chat-confirm) .row button {
+  width: auto;
+  justify-content: center;
+}
+.chat-confirm ul {
+  margin: 0 0 14px;
+  padding: 0;
+  max-height: 34dvh;
+  overflow: auto;
+  list-style: none;
+}
+.chat-confirm li {
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--side);
+  margin-bottom: 4px;
+}
+.chat-confirm li small {
+  display: block;
+  margin: 3px 0 0;
+  font-weight: 400;
+}
+.chat-confirm p {
+  font-size: 13px;
+  color: var(--dim);
+}
+@media (hover: hover) and (pointer: fine) and (min-width: 801px) {
+  .history-row:not(:hover):not(:focus-within) button.history-trash {
+    display: none;
+  }
+}
+@media (max-width: 800px) {
+  .history-row button.history-more {
+    width: 40px;
+    min-height: 40px;
+  }
+  .history-check {
+    min-height: 44px;
   }
 }

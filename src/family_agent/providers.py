@@ -73,25 +73,38 @@ def resolve(settings, member, selection):
     return provider, model
 
 
-def request_provider(provider, route, payload=None):
+def provider_target(provider, route):
     """Pin each connection to the validated public IP. Never forward redirects."""
     origin, address = endpoint(provider.url.rstrip("/") + "/" + route)
     headers = {"Host": origin.netloc.decode("ascii")}
     if provider.key:
         headers["Authorization"] = "Bearer " + provider.key
+    return str(origin.copy_with(host=address)), {
+        "headers": headers,
+        "extensions": {"sni_hostname": origin.host},
+    }
+
+
+async def stream_provider(provider, payload, handler):
+    url, options = provider_target(provider, "chat/completions")
+    async with (
+        httpx.AsyncClient(timeout=120, trust_env=False, follow_redirects=False) as client,
+        client.stream("POST", url, json=payload, **options) as response,
+    ):
+        if not response.is_success:
+            raise ValueError(f"Провайдер вернул HTTP {response.status_code}. Проверьте адрес, ключ и модель.")
+        return await handler(response)
+
+
+def request_provider(provider, route, payload=None):
+    url, options = provider_target(provider, route)
     try:
         with httpx.Client(
             timeout=12 if payload is None else 120,
             trust_env=False,
             follow_redirects=False,
         ) as client:
-            response = client.request(
-                "GET" if payload is None else "POST",
-                str(origin.copy_with(host=address)),
-                headers=headers,
-                extensions={"sni_hostname": origin.host},
-                json=payload,
-            )
+            response = client.request("GET" if payload is None else "POST", url, json=payload, **options)
             response.raise_for_status()
             return response.json()
     except httpx.HTTPStatusError as exc:

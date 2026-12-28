@@ -130,33 +130,44 @@ class SessionStore:
                 "UPDATE chats SET folder_id='' WHERE member_id=? AND folder_id=?", args
             )
 
-    def delete_chat(self, member_id, chat_id):
+    def delete_chats(self, member_id, chat_ids):
+        ids = list(dict.fromkeys(chat_ids))
+        # Keep each query below SQLite's parameter limit, but commit the entire
+        # selection together, including all related records.
         with self._lock, self._transaction() as execute:
-            args = (member_id, chat_id)
-            if not execute(
-                "SELECT 1 FROM chats WHERE member_id=? AND id=?", args
-            ).fetchone():
-                raise KeyError("Чат не найден")
-            if (
-                self._active[chat_id]
-                or execute(
-                    "SELECT 1 FROM agent_runs WHERE member_id=? AND chat_id=? AND status='running'",
-                    args,
-                ).fetchone()
-            ):
-                raise ValueError("Дождитесь завершения ответа агента")
-            execute("DELETE FROM messages WHERE member_id=? AND chat_id=?", args)
-            execute("DELETE FROM agent_runs WHERE member_id=? AND chat_id=?", args)
-            execute("DELETE FROM pending_files WHERE member_id=? AND chat_id=?", args)
-            execute("DELETE FROM chat_summaries WHERE chat_id=?", (chat_id,))
-            if chat_id == "cht-legacy-" + member_id:
-                execute("DELETE FROM summaries WHERE member_id=?", (member_id,))
-            if not isinstance(self.conn, sqlite3.Connection):
+            for start in range(0, len(ids), 250):
+                batch = ids[start : start + 250]
+                marks = ",".join("?" for _ in batch)
+                args = (member_id, *batch)
+                owned = f"member_id=? AND id IN ({marks})"
+                related = f"member_id=? AND chat_id IN ({marks})"
+                if len(
+                    execute(f"SELECT id FROM chats WHERE {owned}", args).fetchall()
+                ) != len(batch):
+                    raise KeyError("Чат не найден")
+                if (
+                    any(self._active[c] for c in batch)
+                    or execute(
+                        f"SELECT 1 FROM agent_runs WHERE {related} AND status='running' LIMIT 1",
+                        args,
+                    ).fetchone()
+                ):
+                    raise ValueError("Дождитесь завершения ответа агента")
+                execute(f"DELETE FROM messages WHERE {related}", args)
+                execute(f"DELETE FROM agent_runs WHERE {related}", args)
+                execute(f"DELETE FROM pending_files WHERE {related}", args)
                 execute(
-                    "DELETE FROM uploads WHERE member_id=? AND result->>'chat_id'=?",
-                    args,
+                    f"DELETE FROM chat_summaries WHERE chat_id IN ({marks})",
+                    tuple(batch),
                 )
-            execute("DELETE FROM chats WHERE member_id=? AND id=?", args)
+                if "cht-legacy-" + member_id in batch:
+                    execute("DELETE FROM summaries WHERE member_id=?", (member_id,))
+                if not isinstance(self.conn, sqlite3.Connection):
+                    execute(
+                        f"DELETE FROM uploads WHERE member_id=? AND result->>'chat_id' IN ({marks})",
+                        args,
+                    )
+                execute(f"DELETE FROM chats WHERE {owned}", args)
 
     def list_chats(self, member_id: str, agent_id: str | None = None) -> list[dict]:
         if agent_id:
@@ -359,7 +370,8 @@ class SessionStore:
             summary = model.complete(prompt)
         except Exception:
             summary = blob[:2000]
-        self.set_summary(member_id, summary, chat_id)
+        if summary:
+            self.set_summary(member_id, summary, chat_id)
 
     def add_notice(self, member_id: str, kind: str, payload: str) -> None:
         if os.getenv("SERVICE") == "agent":

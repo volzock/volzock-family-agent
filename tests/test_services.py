@@ -131,6 +131,11 @@ def test_stack(database, home, monkeypatch):
             monkeypatch.setenv(variable, "minioadmin")
     roles = [*SERVICES, "gateway", "telegram"]
     with ExitStack() as stack:
+        if os.getenv("FAMILY_BROWSER_TEST"):
+            from browser_check import start_model
+
+            endpoint, release = start_model(stack)
+            monkeypatch.setenv("OPENAI_BASE_URL", endpoint)
         sockets = []
         for role in roles:
             sock = socket.socket()
@@ -304,7 +309,7 @@ def test_stack(database, home, monkeypatch):
         if os.getenv("FAMILY_BROWSER_TEST"):
             from browser_check import verify
 
-            verify(home, url("gateway"))
+            verify(home, url("gateway"), release)
         verify_accounts(client, load_family(home.family_yaml).members, url("gateway"))
 
 

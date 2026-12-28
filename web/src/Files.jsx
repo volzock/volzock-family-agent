@@ -25,7 +25,7 @@ import {
   Files as FilesIcon,
 } from "lucide-react";
 import { Panel } from "./Ui";
-import Thread from "./Thread";
+import Thread, { SendButton } from "./Thread";
 import { api } from "./api";
 import FileView, { readDocument, extension } from "./FileView";
 import useFileSync, { dirty, replaceDocument } from "./useFileSync";
@@ -69,6 +69,8 @@ export default function Files({
   dark,
   agentId,
   modelPicker,
+  stop,
+  stopping,
   ...chat
 }) {
   const [expanded, setExpanded] = useState(new Set(Object.keys(roots)));
@@ -624,10 +626,12 @@ export default function Files({
               value={draft}
               onChange={(e) => setDraft(e.target.value)}
             />
-            <button className="primary" disabled={busy || !draft.trim()}>
-              <Send />
-              Отправить
-            </button>
+            <SendButton
+              files
+              stop={stop}
+              stopping={stopping}
+              disabled={busy || !draft.trim()}
+            />
           </form>
         </div>
       )}

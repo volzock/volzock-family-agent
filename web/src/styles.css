@@ -867,6 +867,16 @@ fieldset span {
   border-radius: 17px;
   white-space: pre-wrap;
 }
+@media (prefers-reduced-motion: no-preference) {
+  .assistant .reply-word,
+  .assistant .reply-fade {
+    animation: reply-appear 260ms ease-out backwards;
+  }
+}
+@keyframes reply-appear {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
 .assistant p {
   margin: 10px 0;
 }
@@ -971,6 +981,10 @@ td {
   }
   .columns {
     gap: 9px;
+  }
+  /* Keep right-aligned popovers inside the workspace when filters wrap. */
+  .calendar-filter {
+    margin-left: auto;
   }
   .toolbar .tabs {
     margin-right: 0;
@@ -1102,9 +1116,6 @@ td {
   }
   .calendar-toolbar button {
     font-size: 13px;
-  }
-  .calendar-filter {
-    margin-left: auto;
   }
   .calendar-filter > button span {
     max-width: 125px;
@@ -1683,18 +1694,51 @@ header .notice-button ~ .mobile[title] {
     font-size: 16px;
   }
 }
-.run-card {
-  margin: 10px 0;
-  border: 1px solid var(--line);
-  padding: 10px 14px;
-  border-radius: 12px;
-  overflow-wrap: anywhere;
+.primary.stop-generation {
+  background: var(--fg);
+  color: var(--bg);
 }
-.run-card summary, .agent-form summary { cursor: pointer; color: var(--accent); }
-.run-card p { margin: 8px 0; white-space: pre-wrap; }
-.run-card small { color: var(--dim); }
+.primary.stop-generation:hover { background: var(--danger); color: white; }
+.stop-generation svg { padding: 2px; }
+.run-activity, .run-wait {
+  margin: 14px 0 8px;
+  color: var(--dim);
+  font-size: 13px;
+  line-height: 1.5;
+}
+.run-activity:empty { display: none; }
+.run-card { margin: 5px 0; overflow-wrap: anywhere; }
+.run-card summary, .run-wait, .run-info li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.run-card summary {
+  list-style: none;
+  padding: 6px 9px;
+  width: fit-content;
+  max-width: 100%;
+  border-radius: 9px;
+  background: var(--side);
+  font-weight: 500;
+  cursor: pointer;
+}
+.run-card summary::-webkit-details-marker { display: none; }
+.run-card summary:hover, .run-card[open] summary { background: var(--hover); color: var(--fg); }
+.run-card summary svg, .run-info li svg, .run-wait svg { width: 15px; height: 15px; flex: none; }
+.run-card.running summary svg:first-child, .run-wait svg { color: var(--accent); }
+.run-card.failed summary svg:first-child { color: var(--danger); }
+.run-card summary time { font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; font-weight: 400; }
+.run-card[open] .run-chevron { transform: rotate(90deg); }
+.run-count { background: var(--tint); color: var(--accent); padding: 0 6px; border-radius: 10px; font-size: 12px; }
+.run-info { margin: 6px 0 12px 16px; border-left: 2px solid var(--line); padding: 3px 12px; }
+.run-info ol { list-style: none; margin: 0 0 6px; padding: 0; }
+.run-info li { padding: 4px 0; }
+.run-info p { margin: 6px 0; white-space: pre-wrap; }
+.run-info small { display: block; font-size: 12px; }
 .run-card .row { margin-top: 10px; flex-wrap: wrap; }
 .run-card input { flex: 1 1 155px; min-width: 0; }
+.agent-form summary { cursor: pointer; color: var(--accent); }
 .agent-form code { display: block; overflow-wrap: anywhere; }
 .agent-form details textarea { width: 100%; }
 .source-list, .source-editor {

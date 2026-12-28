@@ -104,6 +104,7 @@ def test_primary_agent_can_launch_subagent(home):
         model=ScriptedChat(
             [
                 'Thought: поручу поиск\nAction: subagent\nAction Input: {"agent": "explore", "prompt": "найди факт"}',
+                "Final Answer: без проверки",
                 "Thought: исследование готово\nFinal Answer: субагент закончил поиск",
                 "Thought: отвечаю родителю\nFinal Answer: нашёл в памяти пусто",
             ]

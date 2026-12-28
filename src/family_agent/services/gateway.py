@@ -6,7 +6,7 @@ import os
 import httpx
 from fastapi import FastAPI, HTTPException, Request, Response, UploadFile
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from itsdangerous import BadSignature, URLSafeSerializer
 from opentelemetry.propagate import inject
 from pydantic import BaseModel
@@ -338,6 +338,37 @@ def application():
             if k in ("content-type", "cookie", "idempotency-key")
         }
         inject(headers)
+        if path == "chat/stream" and request.method == "POST":
+            body = await request.body()
+            client = httpx.AsyncClient(timeout=360, trust_env=False)
+            try:
+                upstream = await client.send(
+                    client.build_request(
+                        "POST",
+                        url("agent") + "/api/chat/stream",
+                        headers=headers,
+                        content=body,
+                    ),
+                    stream=True,
+                )
+            except BaseException:
+                await client.aclose()
+                raise
+
+            async def chunks():
+                try:
+                    async for chunk in upstream.aiter_bytes():
+                        yield chunk
+                finally:
+                    await upstream.aclose()
+                    await client.aclose()
+
+            return StreamingResponse(
+                chunks(),
+                status_code=upstream.status_code,
+                media_type=upstream.headers.get("content-type"),
+                headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
+            )
         async with httpx.AsyncClient(timeout=360, trust_env=False) as client:
             response = await client.request(
                 request.method,

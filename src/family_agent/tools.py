@@ -17,7 +17,7 @@ from family_agent.runs import public_query
 from family_agent.shares import ShareStore
 from family_agent.shopping import ShoppingList
 from family_agent.tasks import TaskStore
-from family_agent.web_search import WebToolkit
+from family_agent.web_search import WebToolkit, normalize_result_url
 
 from .config_io import atomic_write
 
@@ -189,9 +189,15 @@ class ToolBelt:
             raise ToolError(f"Неизвестный инструмент: {name}")
         if name in {"web_search", "web_extract"} and isinstance(result, dict):
             for item in result.get("data", {}).get("web", []) or result.get("results", []):
-                url = str(item.get("url") or "")
-                if not item.get("error") and url.startswith(("https://", "http://")):
-                    self.sources[url[:1024]] = str(item.get("title") or "")[:160]
+                url = normalize_result_url(str(item.get("url") or ""))
+                if not url or item.get("error"):
+                    continue
+                title = str(item.get("title") or "")[:160] or self.sources.get(url, "")
+                if name == "web_extract" and item.get("content"):
+                    # The report has a source limit. Keep pages actually read ahead of search hits.
+                    self.sources = {url: title, **{k: v for k, v in self.sources.items() if k != url}}
+                elif name == "web_search":
+                    self.sources.setdefault(url, title)
         text = result if isinstance(result, str) else json.dumps(result, ensure_ascii=False, indent=2)
         limit = self.settings.tool_output_max_bytes
         if len(text.encode("utf-8")) > limit:
@@ -199,16 +205,18 @@ class ToolBelt:
         return text
 
     def tool_web_search(self, member_id: str, args: dict) -> dict:
-        query = str(args.get("query") or "")
+        query = args.get("query") or args.get("q")
+        if not isinstance(query, str) or not query.strip():
+            raise ToolError('Для web_search укажи вторую строку Action Input: {"query":"публичный запрос"}')
         if not public_query(query):
             raise ToolError("Для поиска нужен короткий публичный запрос")
         return self.web.search(query, args.get("limit") or 5)
 
     def tool_web_extract(self, member_id: str, args: dict) -> dict:
-        urls = args.get("urls") or []
+        urls = args.get("urls") or args.get("url") or []
         if isinstance(urls, str):
             urls = [urls]
-        if not isinstance(urls, list) or not all(isinstance(url, str) and public_query(url) for url in urls):
+        if not urls or not isinstance(urls, list) or not all(isinstance(url, str) and public_query(url) for url in urls):
             raise ToolError("Проверьте адреса страниц")
         return self.web.extract(urls, args.get("char_limit"), store=False)
 

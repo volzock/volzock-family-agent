@@ -30,6 +30,35 @@ async function request(path, options = {}) {
   return response;
 }
 
+async function streamChat(body, onDelta, onStart) {
+  const response = await request("/api/chat/stream", {
+    method: "POST",
+    body: JSON.stringify(body),
+  });
+  const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+  let buffer = "";
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done)
+        throw new Error("Поток ответа прерван. Проверьте историю чата.");
+      const lines = (buffer + value).split("\n");
+      buffer = lines.pop();
+      for (const line of lines) {
+        if (!line.trim()) continue;
+        const event = JSON.parse(line);
+        if (event.type === "run") onStart(event.id);
+        if (event.type === "delta") onDelta(event.text);
+        if (event.type === "reset") onDelta("");
+        if (event.type === "error") throw new Error(event.detail);
+        if (event.type === "done") return event;
+      }
+    }
+  } finally {
+    await reader.cancel().catch(() => {});
+  }
+}
+
 const write = (path, method, body) =>
   request(path, { method, body: JSON.stringify(body) });
 const workspace = "/api/workspace";
@@ -148,6 +177,7 @@ export const api = {
     request("/api/chat-folders/" + encodeURIComponent(id), {
       method: "DELETE",
     }),
+  deleteChats: (ids) => write("/api/chats/delete", "POST", { ids }),
   deleteChat: (id) =>
     request("/api/chats/" + encodeURIComponent(id), { method: "DELETE" }),
   createChat: (agentId, folder_id = "") =>
@@ -170,17 +200,18 @@ export const api = {
   runs: (chat) => request(`/api/chats/${chat}/runs`),
   control: (chat, id, prompt) =>
     write(`/api/chats/${chat}/runs/${id}`, "POST", { prompt }),
-  chat: (text, chatId, agentId, webSearch, session_id) =>
-    request("/api/chat", {
-      method: "POST",
-      body: JSON.stringify({
+  chat: (text, chatId, agentId, webSearch, session_id, onDelta, onStart) =>
+    streamChat(
+      {
         text,
         chat_id: chatId,
         agent_id: agentId || null,
         web_search: webSearch,
         session_id,
-      }),
-    }),
+      },
+      onDelta,
+      onStart,
+    ),
   upload: (file, chatId) => {
     const data = new FormData();
     data.append("file", file);
