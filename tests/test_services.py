@@ -9,7 +9,7 @@ pytestmark = pytest.mark.skipif(
 
 
 @pytest.fixture()
-def database(home, monkeypatch):
+def database(home, monkeypatch, request):
     from psycopg import connect, sql
     from psycopg.rows import dict_row
 
@@ -20,7 +20,7 @@ def database(home, monkeypatch):
     with connect(admin, autocommit=True) as db:
         db.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(dbname)))
     url = admin.rsplit("/", 1)[0] + "/" + dbname
-    from family_agent.session import SessionStore
+    from family_agent.chat.session import SessionStore
 
     monkeypatch.delenv("DATABASE_URL", raising=False)
     old = SessionStore(home)
@@ -34,8 +34,9 @@ def database(home, monkeypatch):
         (home.memory_dir / "family/shopping.md").write_text(
             "# Список\n- [x] Чай\n- [ ] Чай\n"
         )
-        bootstrap(home, url, True)
-        bootstrap(home, url, True)
+        legacy = getattr(request, "param", True)
+        bootstrap(home, url, legacy)
+        bootstrap(home, url, not legacy)
         with connect(url, row_factory=dict_row) as db:
             yield db
     finally:
@@ -48,6 +49,23 @@ def database(home, monkeypatch):
             db.execute(
                 sql.SQL("DROP DATABASE {} WITH (FORCE)").format(sql.Identifier(dbname))
             )
+
+
+@pytest.mark.parametrize("database", [False], indirect=True)
+def test_clean_start_ignores_legacy_even_after_restart(database, home):
+    from family_agent.config.settings import load_settings
+
+    assert not database.execute("SELECT 1 FROM agent.messages").fetchone()
+    assert not database.execute("SELECT 1 FROM lists.items").fetchone()
+    assert database.execute("SELECT count(*) AS n FROM lists.lists").fetchone()["n"] == 1
+    row = database.execute("SELECT result FROM agent.inbox WHERE id='workspace-root'").fetchone()
+    assert row
+    workspace = home.root / "workspaces" / row["result"]
+    fresh = load_settings(home.root, workspace=workspace)
+    assert fresh.memory_dir == workspace / "memory"
+    assert fresh.files_dir == workspace / "files"
+    assert not fresh.state_path.exists()
+    assert home.state_path.exists()
 
 
 def test_lists(database):
@@ -113,9 +131,9 @@ def test_stack(database, home, monkeypatch):
     import httpx
     from sqlalchemy.engine import make_url
 
-    from family_agent.agents import builtins
-    from family_agent.identity import load_family
-    from family_agent.mcp_client import McpHub, run_async
+    from family_agent.agents.definitions import builtins
+    from family_agent.chat.identity import load_family
+    from family_agent.integrations.mcp_client import McpHub, run_async
     from family_agent.services.client import system_servers, url
     from family_agent.services.migrate import SERVICES
 
@@ -241,8 +259,8 @@ def test_stack(database, home, monkeypatch):
         assert len(client.get("/api/lists").json()) == 2
         from concurrent.futures import ThreadPoolExecutor
 
-        from family_agent.llm import ScriptedChat
-        from family_agent.runtime import AgentRuntime
+        from family_agent.core.runtime import AgentRuntime
+        from family_agent.integrations.llm import ScriptedChat
         from family_agent.services.storage import pool
 
         monkeypatch.setenv(
@@ -435,7 +453,7 @@ def verify_accounts(client, members, base):
 
 
 def test_admin_bootstrap_and_deletion(database, home):
-    from family_agent.identity import load_family
+    from family_agent.chat.identity import load_family
     from family_agent.services.accounts import AccountEdit
     from family_agent.services.migrate import seed
     from family_agent.services.profiles import Profiles

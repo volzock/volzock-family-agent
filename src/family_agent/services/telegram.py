@@ -11,7 +11,7 @@ from fastapi import FastAPI, Request
 from itsdangerous import URLSafeSerializer
 
 from family_agent.api import COOKIE
-from family_agent.telegram_bot import _kb
+from family_agent.integrations.telegram_bot import _kb, send_answer
 
 from .client import rpc, url
 from .server import principal
@@ -103,7 +103,7 @@ def application():
             if response.is_error:
                 return await msg.answer("Сервис временно недоступен")
             reply = response.json()
-            await msg.answer(reply["text"])
+            await send_answer(msg, reply["text"])
             for item in reply["files"]:
                 file = await client.get(item["url"])
                 if file.is_success:

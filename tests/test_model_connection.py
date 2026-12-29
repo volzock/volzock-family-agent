@@ -2,7 +2,7 @@ import httpcore
 import httpx
 import pytest
 
-from family_agent.llm import ModelUnavailable, OpenAIChat, local_connection
+from family_agent.integrations.llm import ModelUnavailable, OpenAIChat, local_connection
 
 
 def test_lan_retries_only_before_sending(home, monkeypatch):

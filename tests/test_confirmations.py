@@ -2,9 +2,9 @@ from datetime import datetime, timedelta
 
 import pytest
 
-from family_agent.hitl import HitlStore
-from family_agent.llm import ScriptedChat
-from family_agent.runtime import AgentRuntime
+from family_agent.core.hitl import HitlStore
+from family_agent.core.runtime import AgentRuntime
+from family_agent.integrations.llm import ScriptedChat
 
 
 def test_decision_is_final_and_expires_without_polling(home):

@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from family_agent.config import load_settings
+from family_agent.config.settings import load_settings
 
 
 @pytest.fixture()

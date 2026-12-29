@@ -31,7 +31,7 @@ services:
     depends_on:
       postgres: {condition: service_healthy}
     volumes:
-      - ./data:/app/data:ro
+      - ${FAMILY_DATA_DIR:-./data}:/app/data:ro
       - ./run.yaml:/app/run.yaml:ro
     environment:
       ADMIN_URL: postgresql://postgres:${POSTGRES_PASSWORD}@postgres/family
@@ -87,11 +87,13 @@ services:
       identity: {condition: service_healthy}
     volumes:
       - ./run.yaml:/app/run.yaml:ro
-      - ./data:/app/data
+      - ${FAMILY_DATA_DIR:-./data}:/app/data
+      - workspaces:/app/workspaces
     env_file: .env
     environment:
       <<: *env
       SERVICE: agent
+      AGENT_WORKSPACES: /app/workspaces
       SESSION_SECRET: ${SESSION_SECRET:?}
       DATABASE_URL: postgresql://agent:${AGENT_PASSWORD}@postgres/family
       TELEGRAM_BOT_TOKEN: ""
@@ -119,7 +121,7 @@ services:
       TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
   web:
     build: ./web
-    ports: ["127.0.0.1:8080:80"]
+    ports: ["${WEB_HOST:-127.0.0.1}:${WEB_PORT:-8080}:80"]
     depends_on: [gateway]
   collector:
     profiles: [observability]
@@ -140,7 +142,7 @@ services:
     environment:
       OPENSEARCH_HOSTS: '["http://opensearch:9200"]'
       DISABLE_SECURITY_DASHBOARDS_PLUGIN: "true"
-    ports: ["127.0.0.1:5601:5601"]
+    ports: ["127.0.0.1:${DASHBOARDS_PORT:-5601}:5601"]
     depends_on: [opensearch]
   prepper:
     profiles: [observability]
@@ -168,12 +170,13 @@ services:
     environment:
       GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_PASSWORD:?}
       GF_PLUGINS_PREINSTALL_SYNC: grafana-opensearch-datasource@2.34.9
-    ports: ["127.0.0.1:3000:3000"]
+    ports: ["127.0.0.1:${GRAFANA_PORT:-3000}:3000"]
     volumes:
       - ./infrastructure/grafana/provisioning:/etc/grafana/provisioning:ro
       - ./infrastructure/grafana/dashboards:/etc/grafana/dashboards:ro
       - grafana:/var/lib/grafana
 volumes:
+  workspaces:
   pg:
   objects:
   search:

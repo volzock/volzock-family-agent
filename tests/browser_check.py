@@ -4,7 +4,7 @@ from pathlib import Path
 
 from playwright.sync_api import expect, sync_playwright
 
-from family_agent.identity import load_family
+from family_agent.chat.identity import load_family
 
 
 def start_model(stack):

@@ -1762,3 +1762,60 @@ dialog:has(.source-editor) { width:min(760px,100vw); }
 }
 .source-editor .row { flex-wrap:wrap; }
 .source-editor [role="alert"] { color:var(--danger); }
+
+.research-note {
+  flex: 0 0 100%;
+  line-height: 1.4;
+  color: var(--dim);
+}
+
+.composer .search-scope {
+  width: auto;
+  min-width: 0;
+  color: var(--fg);
+  background-color: var(--bg);
+  padding: 6px 4px;
+  font-size: 13px;
+}
+@media (max-width: 560px) {
+  .composer .composer-menu button.icon span {
+    display: none;
+  }
+  .composer button {
+    padding-inline: 5px;
+  }
+}
+
+.run-card[open] + .run-progress { display: none; }
+.run-progress {
+  margin: 6px 0 10px 16px;
+  padding-left: 12px;
+  border-left: 2px solid var(--line);
+  overflow-wrap: anywhere;
+}
+.run-progress > div {
+  display: flex;
+  gap: 8px;
+  padding: 3px 0;
+}
+.run-progress svg {
+  flex: none;
+  width: 15px;
+  height: 15px;
+  margin-top: 2px;
+}
+.run-progress .current, .run-detail { color: var(--fg); }
+.run-progress .current svg { color: var(--accent); }
+.run-detail {
+  display: block;
+  margin-top: 2px;
+  overflow-wrap: anywhere;
+}
+
+.capabilities { overflow-wrap: anywhere; }
+.capabilities h3 { margin: 18px 0 6px; font-size: 15px; }
+.capabilities details { border-top: 1px solid var(--line); padding: 10px 0; }
+.capabilities summary { cursor: pointer; font-weight: 600; }
+.capabilities li { margin: 5px 0; }
+.capabilities small { display: block; color: var(--dim); }
+.capabilities p { color: var(--dim); }

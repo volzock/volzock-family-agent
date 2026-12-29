@@ -10,7 +10,7 @@ COPY src ./src
 COPY infrastructure/migrations ./infrastructure/migrations
 RUN pip install --no-cache-dir .
 
-RUN useradd --create-home --uid 10001 agent
+RUN useradd --create-home --uid 10001 agent && mkdir /app/workspaces && chown agent /app/workspaces
 USER agent
 ENV FAMILY_AGENT_ROOT=/app
 EXPOSE 8000

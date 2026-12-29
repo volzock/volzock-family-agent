@@ -147,6 +147,8 @@ export const api = {
   deleteProvider: (id) =>
     request("/api/providers/" + encodeURIComponent(id), { method: "DELETE" }),
   defaultModel: (value) => write("/api/providers", "PATCH", { default: value }),
+  agentAvailability: (id, web) =>
+    request(`/api/agents/${encodeURIComponent(id)}/availability?web_enabled=${web}`),
   agents: () => request("/api/agents"),
   addAgent: (payload) =>
     request("/api/agents", { method: "POST", body: JSON.stringify(payload) }),

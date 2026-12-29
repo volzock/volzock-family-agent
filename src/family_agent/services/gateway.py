@@ -300,7 +300,8 @@ def application():
     # Reuse the same REST contracts in both deployment modes.
     from types import SimpleNamespace
 
-    from family_agent.api import create_app
+    from family_agent.calendar.routes import install as install_calendar
+    from family_agent.tasks.routes import install as install_tasks
 
     from .client import RemotePlanner
     from .profiles import RemoteIdentity
@@ -316,15 +317,10 @@ def application():
         tasks=planner,
         calendar=planner,
         calendar_acl=planner,
-        settings=SimpleNamespace(session_secret=os.environ["SESSION_SECRET"]),
         distributed=True,
     )
-    for route in create_app(facade).routes:
-        if (
-            route.path.startswith(("/api/tasks", "/api/epics", "/api/calendar"))
-            and route.path != "/api/tasks/suggest-subtasks"
-        ):
-            app.router.routes.append(route)
+    install_calendar(app, facade, current)
+    install_tasks(app, facade, current)
 
     @app.api_route("/api/{path:path}", methods=["GET", "POST", "PATCH", "DELETE"])
     async def proxy(request: Request, path: str):

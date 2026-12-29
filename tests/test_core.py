@@ -4,27 +4,32 @@ from datetime import date
 
 import pytest
 
-from family_agent.bash import JailedBash
-from family_agent.calendar_acl import CalendarAcl
-from family_agent.calendar_store import CalendarStore
-from family_agent.capabilities import CapabilityResolver
-from family_agent.context import ContextBuilder
-from family_agent.digest import DigestBuilder
-from family_agent.filesystem import FamilyFilesystem
-from family_agent.hitl import HitlStore
-from family_agent.identity import IdentityStore
-from family_agent.index import MemoryIndex
-from family_agent.llm import ScriptedChat
-from family_agent.markdown_ops import parse_checklist, parse_epics, parse_events, parse_tasks
-from family_agent.mcp_client import McpHub
-from family_agent.memory import MemoryStore
-from family_agent.react import ReactLoop
-from family_agent.runtime import AgentRuntime
-from family_agent.session import SessionStore
-from family_agent.shares import ShareStore
-from family_agent.shopping import ShoppingList
-from family_agent.tasks import TaskStore
-from family_agent.tools import ToolBelt
+from family_agent.agents.capabilities import CapabilityResolver
+from family_agent.agents.shares import ShareStore
+from family_agent.calendar.acl import CalendarAcl
+from family_agent.calendar.store import CalendarStore
+from family_agent.chat.identity import IdentityStore
+from family_agent.chat.session import SessionStore
+from family_agent.core.context import ContextBuilder
+from family_agent.core.hitl import HitlStore
+from family_agent.core.react import ReactLoop
+from family_agent.core.runtime import AgentRuntime
+from family_agent.core.tools import ToolBelt
+from family_agent.files.bash import JailedBash
+from family_agent.files.filesystem import FamilyFilesystem
+from family_agent.integrations.llm import ScriptedChat
+from family_agent.integrations.mcp_client import McpHub
+from family_agent.planning.digest import DigestBuilder
+from family_agent.planning.shopping import ShoppingList
+from family_agent.storage.index import MemoryIndex
+from family_agent.storage.markdown_ops import (
+    parse_checklist,
+    parse_epics,
+    parse_events,
+    parse_tasks,
+)
+from family_agent.storage.memory import MemoryStore
+from family_agent.tasks.store import TaskStore
 
 
 def stack(settings):

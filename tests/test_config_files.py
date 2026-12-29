@@ -4,8 +4,8 @@ import pytest
 from fastapi.testclient import TestClient
 
 from family_agent.api import create_app
-from family_agent.llm import ScriptedChat
-from family_agent.runtime import AgentRuntime
+from family_agent.core.runtime import AgentRuntime
+from family_agent.integrations.llm import ScriptedChat
 
 ROOT = "/api/config-files"
 SOURCE = ROOT + "/source"
@@ -137,7 +137,7 @@ def test_no_arbitrary_paths(home, editor):
 
 
 def test_shared_reload_without_source_access(home, editor):
-    from family_agent.shares import ShareStore
+    from family_agent.agents.shares import ShareStore
 
     client, rt, login = editor
     other = ShareStore(home.shares_yaml)

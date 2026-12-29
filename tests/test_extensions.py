@@ -1,9 +1,9 @@
 from fastapi.testclient import TestClient
 
 from family_agent.api import create_app
-from family_agent.identity import load_family
-from family_agent.llm import ScriptedChat
-from family_agent.runtime import AgentRuntime
+from family_agent.chat.identity import load_family
+from family_agent.core.runtime import AgentRuntime
+from family_agent.integrations.llm import ScriptedChat
 
 
 def test_private_extensions(home):
@@ -67,8 +67,8 @@ def test_remote_discovery(home, monkeypatch):
 
     import httpx2
 
-    from family_agent import extensions
-    from family_agent.mcp_client import McpHub, run_async
+    from family_agent.agents import extensions
+    from family_agent.integrations.mcp_client import McpHub, run_async
 
     calls = []
 

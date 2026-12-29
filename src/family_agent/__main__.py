@@ -6,10 +6,10 @@ import threading
 import uvicorn
 
 from family_agent.api import create_app
-from family_agent.config import load_settings
-from family_agent.runtime import AgentRuntime
-from family_agent.scheduler import FamilyScheduler
-from family_agent.telegram_bot import run_telegram
+from family_agent.config.settings import load_settings
+from family_agent.core.runtime import AgentRuntime
+from family_agent.integrations.telegram_bot import run_telegram
+from family_agent.planning.scheduler import FamilyScheduler
 
 
 def main() -> None:

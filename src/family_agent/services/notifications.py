@@ -87,8 +87,8 @@ def tick(db):
 def digests():
     from types import SimpleNamespace
 
-    from family_agent.digest import DigestBuilder
-    from family_agent.identity import Member
+    from family_agent.chat.identity import Member
+    from family_agent.planning.digest import DigestBuilder
 
     from .client import RemotePlanner, rpc
     from .storage import pool

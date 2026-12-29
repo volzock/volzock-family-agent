@@ -6,8 +6,8 @@ import pytest
 from fastapi.testclient import TestClient
 
 from family_agent.api import create_app
-from family_agent.llm import ScriptedChat
-from family_agent.runtime import AgentRuntime
+from family_agent.core.runtime import AgentRuntime
+from family_agent.integrations.llm import ScriptedChat
 
 
 class Recorder(ScriptedChat):
@@ -155,7 +155,7 @@ def test_parallel_and_cancel(home):
 def test_background_and_model_selection(home, monkeypatch):
     from types import SimpleNamespace
 
-    from family_agent.llm import OpenAIChat
+    from family_agent.integrations.llm import OpenAIChat
 
     model = OpenAIChat(home)
     child_ready = threading.Event()
@@ -218,7 +218,7 @@ def test_reset_and_permissions(home):
 
 
 def test_disable_search_during_child(home, monkeypatch):
-    from family_agent.web_search import PROVIDERS
+    from family_agent.search.web import PROVIDERS
 
     calls = []
     rt = AgentRuntime(
@@ -250,7 +250,8 @@ def test_disable_search_during_child(home, monkeypatch):
 
 def test_redirect_checked_before_next_request(home, monkeypatch):
     import httpx
-    from family_agent.web_search import WebToolkit
+
+    from family_agent.search.web import WebToolkit
 
     home.web_extract_backend = "local"
     calls = []

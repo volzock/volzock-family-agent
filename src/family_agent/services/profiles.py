@@ -6,7 +6,7 @@ import os
 from functools import lru_cache
 from uuid import uuid4
 
-from family_agent.identity import Family, Member
+from family_agent.chat.identity import Family, Member
 
 from .accounts import Accounts
 from .client import rpc

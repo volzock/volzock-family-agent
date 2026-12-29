@@ -1,22 +1,27 @@
 from __future__ import annotations
 
-from family_agent.agents import load_markdown_agents, parse_frontmatter, save_agent, AgentSpec
-from family_agent.capabilities import CapabilityResolver
-from family_agent.llm import ScriptedChat
-from family_agent.react import ReactLoop
-from family_agent.runtime import AgentRuntime
-from family_agent.shares import ShareStore
-from family_agent.tools import ToolBelt
-from family_agent.bash import JailedBash
-from family_agent.calendar_acl import CalendarAcl
-from family_agent.calendar_store import CalendarStore
-from family_agent.filesystem import FamilyFilesystem
-from family_agent.identity import IdentityStore
-from family_agent.index import MemoryIndex
-from family_agent.mcp_client import McpHub
-from family_agent.memory import MemoryStore
-from family_agent.shopping import ShoppingList
-from family_agent.tasks import TaskStore
+from family_agent.agents.capabilities import CapabilityResolver
+from family_agent.agents.definitions import (
+    AgentSpec,
+    load_markdown_agents,
+    parse_frontmatter,
+    save_agent,
+)
+from family_agent.agents.shares import ShareStore
+from family_agent.calendar.acl import CalendarAcl
+from family_agent.calendar.store import CalendarStore
+from family_agent.chat.identity import IdentityStore
+from family_agent.core.react import ReactLoop
+from family_agent.core.runtime import AgentRuntime
+from family_agent.core.tools import ToolBelt
+from family_agent.files.bash import JailedBash
+from family_agent.files.filesystem import FamilyFilesystem
+from family_agent.integrations.llm import ScriptedChat
+from family_agent.integrations.mcp_client import McpHub
+from family_agent.planning.shopping import ShoppingList
+from family_agent.storage.index import MemoryIndex
+from family_agent.storage.memory import MemoryStore
+from family_agent.tasks.store import TaskStore
 
 
 def make_tools(home):

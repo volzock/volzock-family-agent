@@ -13,14 +13,16 @@
 
 | Задача | Файлы |
 | --- | --- |
-| Запуск сервера, бот, расписание | `src/family_agent/__main__.py`, `telegram_bot.py`, `scheduler.py` |
-| Маршруты и клиент API | `src/family_agent/api.py`, `web/src/api.js` |
-| Цикл агента, контекст, инструменты | `runtime.py`, `react.py`, `context.py`, `tools.py`, `hitl.py` в `src/family_agent` |
-| Память и форматы | `memory.py`, `markdown_ops.py`, `tasks.py`, `calendar_store.py`, `calendar_acl.py` |
-| Сеансы и диалоги | `identity.py`, `session.py`, `db.py` |
-| Вход, состояние, навигация и панели | `web/src/App.jsx`, `Ui.jsx` |
-| Разделы интерфейса | `Today.jsx`, `Thread.jsx`, `TaskBoard.jsx`, `CalendarView.jsx` в `web/src` |
-| Оформление | `web/src/styles.css`, `PersonAvatar.jsx`, `landscape.svg` |
+| Запуск сервера, бот, расписание | `src/family_agent/__main__.py`, `services/__main__.py`, `integrations/telegram_bot.py`, `planning/scheduler.py` |
+| Маршруты и клиент API | `src/family_agent/api.py`, файлы `routes.py` в пакетах, `web/src/api.js` |
+| Цикл агента, контекст, инструменты | `src/family_agent/core/` |
+| Память, задачи, календарь и поиск | `storage/`, `tasks/`, `calendar/`, `search/` в `src/family_agent` |
+| Сеансы и диалоги | `src/family_agent/chat/`, `storage/db.py` |
+| Вход, состояние, навигация и панели | `web/src/App.jsx`, `web/src/ui/Ui.jsx` |
+| Разделы интерфейса | `today/`, `chat/`, `tasks/`, `calendar/`, `lists/`, `files/`, `settings/` в `web/src` |
+| Оформление | `web/src/styles.css`, `ui/PersonAvatar.jsx`, `landscape.svg` |
+
+Подробные карты [сервера](src/family_agent/README.md) и [клиента](web/src/README.md).
 
 ## Соглашения
 
@@ -32,7 +34,7 @@
 
 ### Подзадачи
 
-В `tasks.md` блок `subtasks:` содержит Markdown-флажки. В API это массив объектов `{text, done}`. Пропуск поля при PATCH сохраняет список, пустой массив очищает. Предпросмотр `POST /api/tasks/suggest-subtasks` в `subtasks.py` не записывает данные. Проверяйте его с `ScriptedChat`. В интерфейсе за предложения и прогресс отвечает `web/src/Subtasks.jsx`.
+В `tasks.md` блок `subtasks:` содержит Markdown-флажки. В API это массив объектов `{text, done}`. Пропуск поля при PATCH сохраняет список, пустой массив очищает. Предпросмотр `POST /api/tasks/suggest-subtasks` в `src/family_agent/tasks/subtasks.py` не записывает данные. Проверяйте его с `ScriptedChat`. В интерфейсе за предложения и прогресс отвечает `web/src/tasks/Subtasks.jsx`.
 
 ## Проверка результата
 

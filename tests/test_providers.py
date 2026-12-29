@@ -2,9 +2,9 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from family_agent import providers
 from family_agent.api import create_app
-from family_agent.runtime import AgentRuntime
+from family_agent.core.runtime import AgentRuntime
+from family_agent.integrations import providers
 
 ROOT = "/api/providers"
 BODY = {

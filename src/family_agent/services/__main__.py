@@ -1,5 +1,6 @@
 import os
 import threading
+from pathlib import Path
 
 import uvicorn
 
@@ -17,7 +18,8 @@ def build(service):
         app = application()
     elif service == "agent":
         from family_agent.api import create_app
-        from family_agent.runtime import AgentRuntime
+        from family_agent.config.settings import load_settings
+        from family_agent.core.runtime import AgentRuntime
 
         from .delivery import worker
         from .gateway import errors
@@ -26,7 +28,15 @@ def build(service):
 
         with pool().connection() as db:
             db.execute("UPDATE uploads SET status='retry' WHERE status='working'")
-        runtime = AgentRuntime()
+            row = db.execute("SELECT result FROM inbox WHERE id='workspace-root'").fetchone()
+        workspace = None
+        if row:
+            from uuid import UUID
+
+            base = os.getenv("AGENT_WORKSPACES") or load_settings().data_dir / "workspaces"
+            workspace = Path(base) / UUID(row["result"]).hex
+            workspace.mkdir(parents=True, exist_ok=True)
+        runtime = AgentRuntime(load_settings(workspace=workspace))
         app = create_app(runtime)
         errors(app)
         install(app, runtime)

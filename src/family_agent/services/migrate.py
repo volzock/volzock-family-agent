@@ -14,9 +14,9 @@ from psycopg import sql
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
-from family_agent.config import load_settings
-from family_agent.identity import load_family
-from family_agent.markdown_ops import (
+from family_agent.chat.identity import load_family
+from family_agent.config.settings import load_settings
+from family_agent.storage.markdown_ops import (
     parse_checklist,
     parse_epics,
     parse_events,
@@ -65,7 +65,7 @@ def migrate(admin, service, password):
         )
 
 
-def seed(db, family):
+def seed(db, family, legacy=False):
     for member in family.members:
         if not re.fullmatch(r"[a-zA-Z0-9_-]+", member.id) or not member.pin:
             raise ValueError("Нужны безопасный идентификатор участника и PIN")
@@ -75,6 +75,8 @@ def seed(db, family):
             continue
         data = asdict(member)
         data.pop("avatar")
+        if not legacy:
+            data["pending_digest"] = None
         data["salt"] = uuid4().hex
         data["pin"] = pin_hash(member.pin, data["salt"])
         register(db, data)
@@ -197,32 +199,25 @@ def bootstrap(settings, admin, legacy=False):
     with psycopg.connect(admin, row_factory=dict_row) as db:
         db.execute("SELECT pg_advisory_xact_lock(839215)")
         db.execute("SET LOCAL search_path TO identity")
-        seed(db, family)
+        seed(db, family, legacy)
         if db.execute("SELECT 1 FROM inbox WHERE id='bootstrap'").fetchone():
             return
-        if not legacy and (
-            settings.state_path.exists()
-            or (
-                settings.calendar_acl.exists()
-                and any(
-                    (yaml.safe_load(settings.calendar_acl.read_text()) or {}).values()
-                )
-            )
-            or any(
-                re.search(r"(?m)^(## |[-*] \[)", p.read_text())
-                for p in settings.memory_dir.rglob("*.md")
-                if p.name in ("shopping.md", "tasks.md", "calendar.md", "epics.md")
-            )
-        ):
-            raise RuntimeError(
-                "Обнаружены старые данные. Сделайте копию и запустите импорт с IMPORT_LEGACY=1"
+        if not legacy:
+            # Keep this choice across restarts. Existing databases have no marker
+            # and continue to use their original bind mount.
+            db.execute(
+                "INSERT INTO agent.inbox(id,result) VALUES ('workspace-root', %s)",
+                (Jsonb(uuid4().hex),),
             )
         for service in SERVICES:
             db.execute(
                 sql.SQL("SET LOCAL search_path TO {}").format(sql.Identifier(service))
             )
             if service == "lists":
-                import_shopping(db, settings, owner)
+                if legacy:
+                    import_shopping(db, settings, owner)
+                else:
+                    Lists(db, owner, os.getenv("FAMILY_ID", "home")).create_list("Покупки", "family")
             if legacy and service == "planner":
                 import_planner(db, settings, family)
             if legacy and service in ("agent", "notifications"):

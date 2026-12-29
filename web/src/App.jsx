@@ -1,19 +1,20 @@
-import { choices, ModelPicker } from "./Models";
-import Extensions from "./Extensions";
-import { Admin, ProfileEditor } from "./Accounts";
+import { choices, ModelPicker } from "./settings/Models";
+import AgentCapabilities from "./settings/AgentCapabilities";
+import Extensions from "./settings/Extensions";
+import { Admin, ProfileEditor } from "./settings/Accounts";
 import { lazy, Suspense, useEffect, useState, useRef } from "react";
 import { api } from "./api.js";
-import TaskBoard from "./TaskBoard.jsx";
-import Lists from "./Lists";
-import CalendarView from "./CalendarView.jsx";
-import PersonAvatar from "./PersonAvatar.jsx";
+import TaskBoard from "./tasks/TaskBoard.jsx";
+import Lists from "./lists/Lists";
+import CalendarView from "./calendar/CalendarView.jsx";
+import PersonAvatar from "./ui/PersonAvatar.jsx";
 
-import { Paperclip, Globe, Bot, Pencil, ChevronDown, X } from "lucide-react";
-import { Brand, Navigation, Panel, useDismiss } from "./Ui";
-import Today from "./Today";
-import Thread, { SendButton } from "./Thread";
+import { Info, Paperclip, Globe, Telescope, Bot, Pencil, ChevronDown, X } from "lucide-react";
+import { Brand, Navigation, Panel, useDismiss } from "./ui/Ui";
+import Today from "./today/Today";
+import Thread, { SendButton } from "./chat/Thread";
 
-const Files = lazy(() => import("./Files"));
+const Files = lazy(() => import("./files/Files"));
 
 const EMPTY_DRAFT = {
   id: "",
@@ -47,6 +48,16 @@ export default function App() {
   const [chats, setChats] = useState([]);
   const [chatId, setChatId] = useState("");
   const [text, setText] = useState("");
+  const [webSearch, setWebSearch] = useState(true);
+  const research = /^@research(\s|$)/.test(text);
+  const searchDraft = text.replace(/^@research(?:\s+|$)/, "");
+  const scope = searchDraft.match(/^@(maps|afisha)(?:\s|$)/)?.[1] || "";
+  const topic = scope ? searchDraft.replace(/^@(maps|afisha)\s*/, "") : searchDraft;
+  const searchMode = research || Boolean(scope);
+  const invalidSearch = searchMode && (!webSearch || !topic.trim() || topic.trim().length > 1024);
+  function chooseScope(next) {
+    fill((research ? "@research " : "") + (next ? "@" + next + " " : "") + topic);
+  }
   const activeTurn = useRef(null);
   const [stopping, setStopping] = useState(false);
   const [live, setLive] = useState(null);
@@ -58,6 +69,7 @@ export default function App() {
   const [mine, setMine] = useState(false);
   const [visitedFiles, setVisitedFiles] = useState(false);
   const [tab, setTab] = useState("today");
+  const [inspected, setInspected] = useState(null);
   const [agents, setAgents] = useState([]);
   const [agentId, setAgentId] = useState("");
   const [pack, setPack] = useState({ providers: [], default: "" });
@@ -145,7 +157,6 @@ export default function App() {
     requestAnimationFrame(() => input.current?.focus());
   }
 
-  const [webSearch, setWebSearch] = useState(true);
   const [draft, setDraft] = useState(EMPTY_DRAFT);
 
   useEffect(() => {
@@ -346,7 +357,7 @@ export default function App() {
   async function send(event, continuation) {
     event.preventDefault();
     const message = continuation?.message || text.trim();
-    if (!message || busy || canStop) return;
+    if (!message || busy || canStop || (!continuation && invalidSearch)) return;
     let started;
     activeTurn.current = new Promise((resolve) => {
       started = resolve;
@@ -546,12 +557,23 @@ export default function App() {
     />
   );
   const primaryAgents = agents.filter((agent) => agent.mode !== "subagent");
-  const subagents = agents.filter(
-    (agent) => agent.mode === "subagent" || agent.mode === "all",
+  const subagents = agents.filter((agent) =>
+    currentAgent?.delegates?.includes(agent.id) ??
+      (agent.id !== agentId && agent.mode !== "primary")
   );
+  function infoButton(agent) {
+    return (
+      <button type="button" className="icon ghost"
+        aria-label={"Возможности " + agent.id} title="Возможности и ограничения"
+        onClick={() => { setAgentMenu(false); setInspected(agent); }}>
+        <Info />
+      </button>
+    );
+  }
 
   return (
     <div className={collapsed ? "shell collapsed" : "shell"}>
+      {inspected && <AgentCapabilities agent={inspected} webSearch={webSearch} close={() => setInspected(null)} />}
       {editing && (
         <ProfileEditor
           user={me}
@@ -1005,6 +1027,20 @@ export default function App() {
                   }
                 }}
               />
+              {searchMode && (
+                <small className="research-note" role="status">
+                  {!webSearch
+                    ? "Включите поиск или снимите выбранный режим."
+                    : topic.trim().length > 1024
+                      ? "Сократите запрос до 1024 символов."
+                      : <>
+                          {scope === "maps" && "Яндекс Карты и Google Maps. Укажите место и город. "}
+                          {scope === "afisha" && "Афиша.ру и Яндекс Афиша. Укажите город, событие и дату. "}
+                          {research && "Explore прочитает до 6 страниц. "}
+                          Используйте только публичные данные.
+                        </>}
+                </small>
+              )}
               <div className="composer-menu" ref={menu}>
                 <button
                   type="button"
@@ -1042,6 +1078,7 @@ export default function App() {
                             <em>{agent.description}</em>
                           </span>
                         </button>
+                        {infoButton(agent)}
                         {canEdit(agent, me) ? (
                           <button
                             type="button"
@@ -1054,13 +1091,10 @@ export default function App() {
                         ) : null}
                       </div>
                     ))}
-                    {subagents.filter((agent) => agent.mode === "subagent")
-                      .length ? (
+                    {subagents.length ? (
                       <p className="agent-subhead">Поручить через @</p>
                     ) : null}
-                    {subagents
-                      .filter((agent) => agent.mode === "subagent")
-                      .map((agent) => (
+                    {subagents.map((agent) => (
                         <div
                           key={`sub-${agent.id}`}
                           className="agent-card muted"
@@ -1083,7 +1117,8 @@ export default function App() {
                               </em>
                             </span>
                           </button>
-                          {canEdit(agent, me) ? (
+                          {agent.mode === "subagent" && infoButton(agent)}
+                          {agent.mode === "subagent" && canEdit(agent, me) ? (
                             <button
                               type="button"
                               className="icon ghost"
@@ -1118,7 +1153,29 @@ export default function App() {
                 onClick={() => toggleWeb(!webSearch)}
               >
                 <Globe />
-                <span className="searchLabel">Поиск</span>
+              </button>
+              <select
+                className="search-scope"
+                aria-label="Где искать"
+                title="Где искать"
+                value={scope}
+                disabled={busy || (!webSearch && !scope)}
+                onChange={(e) => chooseScope(e.target.value)}
+              >
+                <option value="">Везде</option>
+                <option value="maps">Карты</option>
+                <option value="afisha">Афиша</option>
+              </select>
+              <button
+                type="button"
+                aria-label="Глубокое исследование"
+                title={webSearch ? "Глубокое исследование" : "Сначала включите поиск"}
+                disabled={busy || (!webSearch && !research)}
+                aria-pressed={research}
+                onClick={() => fill(research ? text.replace(/^@research\s*/, "") : "@research " + text)}
+              >
+                <Telescope />
+                <span className="searchLabel">Исследование</span>
               </button>
               <button
                 type="button"
@@ -1132,7 +1189,7 @@ export default function App() {
               <SendButton
                 stop={canStop ? stop : null}
                 stopping={stopping}
-                disabled={busy || !text.trim()}
+                disabled={busy || !text.trim() || invalidSearch}
               />
             </form>
           </section>

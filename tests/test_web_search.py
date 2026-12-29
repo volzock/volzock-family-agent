@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from family_agent.web_search import (
+from family_agent.search.web import (
     PROVIDERS,
     WebToolkit,
     is_safe_url,
@@ -9,7 +9,6 @@ from family_agent.web_search import (
     search_ok,
     truncate_page,
 )
-
 
 SEARCH_ENV = (
     "TAVILY_API_KEY",
@@ -141,19 +140,19 @@ def test_truncate_keeps_head_and_tail():
 
 
 def test_toolbelt_exposes_web_tools(home):
-    from family_agent.bash import JailedBash
-    from family_agent.calendar_acl import CalendarAcl
-    from family_agent.calendar_store import CalendarStore
-    from family_agent.capabilities import CapabilityResolver
-    from family_agent.filesystem import FamilyFilesystem
-    from family_agent.identity import IdentityStore
-    from family_agent.index import MemoryIndex
-    from family_agent.mcp_client import McpHub
-    from family_agent.memory import MemoryStore
-    from family_agent.shares import ShareStore
-    from family_agent.shopping import ShoppingList
-    from family_agent.tasks import TaskStore
-    from family_agent.tools import ToolBelt
+    from family_agent.agents.capabilities import CapabilityResolver
+    from family_agent.agents.shares import ShareStore
+    from family_agent.calendar.acl import CalendarAcl
+    from family_agent.calendar.store import CalendarStore
+    from family_agent.chat.identity import IdentityStore
+    from family_agent.core.tools import ToolBelt
+    from family_agent.files.bash import JailedBash
+    from family_agent.files.filesystem import FamilyFilesystem
+    from family_agent.integrations.mcp_client import McpHub
+    from family_agent.planning.shopping import ShoppingList
+    from family_agent.storage.index import MemoryIndex
+    from family_agent.storage.memory import MemoryStore
+    from family_agent.tasks.store import TaskStore
 
     identity = IdentityStore(home)
     index = MemoryIndex(home.index_path)
@@ -205,7 +204,7 @@ def test_ddgs_retries_relative_results_and_removes_redirects(home, monkeypatch):
         data = {"ok": True, "results": [{"url": link} for link in next(replies)]}
         return SimpleNamespace(stdout=json.dumps(data))
 
-    monkeypatch.setattr("family_agent.web_search.subprocess.run", worker)
+    monkeypatch.setattr("family_agent.search.web.subprocess.run", worker)
     home.web_search_backend = "ddgs"
     result = WebToolkit(home).search("test", 2)
     assert len(set(backends)) == 2
@@ -215,3 +214,15 @@ def test_ddgs_retries_relative_results_and_removes_redirects(home, monkeypatch):
     ]
     assert not normalize_result_url("/go/v1/opaque")
     assert not normalize_result_url("https://duckduckgo.com/l/?uddg=javascript%3Atest")
+
+
+def test_wider_search_after_short_query(home, monkeypatch):
+    home.web_search_backend = "ddgs"
+
+    def search(query, limit):
+        return search_ok([{"url": f"https://example.org/{i}"} for i in range(limit)])
+
+    monkeypatch.setattr(PROVIDERS["ddgs"], "search", search)
+    toolkit = WebToolkit(home)
+    assert len(toolkit.search("тема", 1)["data"]["web"]) == 1
+    assert len(toolkit.search("тема", 5)["data"]["web"]) == 5
