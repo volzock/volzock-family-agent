@@ -12,3 +12,4 @@ data/state.sqlite
 data/
 run.yaml
 .backups/
+.local-family/

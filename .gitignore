@@ -19,3 +19,4 @@ web/dist/
 
 data/users/*/extensions/
 \ndata/users/*/providers.json\n
+.local-family/
